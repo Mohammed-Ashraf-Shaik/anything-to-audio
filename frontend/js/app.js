@@ -1251,26 +1251,33 @@ document.addEventListener('DOMContentLoaded', () => {
       'Official Music Video', 'Official Video', 'Music Video', 'Official Audio',
       'Lyric Video', 'Lyrics', '4K Remaster', 'Remastered', 'Visualizer',
       'Full Song', 'Audio', 'Video', 'HQ', 'HD', '4K', 'Shorts', 'Short', 'Topic',
+      'Tutorial', 'How To Make', 'For Free', 'Voice Watermark', 'Watermark', 'Viral',
     ];
     noises.forEach(n => {
       cleanTitle = cleanTitle.replace(new RegExp(`\\b${n}\\b`, 'gi'), '');
     });
-    cleanTitle = cleanTitle.replace(/["'#|]/g, '').replace(/\s{2,}/g, ' ').trim();
+    cleanTitle = cleanTitle.replace(/["'#]/g, '').replace(/\s{2,}/g, ' ').trim();
 
     const candidates = [];
-    const parts = rawTitle.split(/\s*[-—:|]\s*/);
+    const parts = rawTitle
+      .split(/\s*[-—:|]\s*/)
+      .map(s => {
+        let seg = s.replace(/#\w+/g, '').replace(/\[.*?\]|\(.*?\)/g, '');
+        noises.forEach(n => { seg = seg.replace(new RegExp(`\\b${n}\\b`, 'gi'), ''); });
+        return seg.replace(/["'#]/g, '').replace(/\s{2,}/g, ' ').trim();
+      })
+      .filter(s => s.length >= 2);
     if (parts.length >= 2) {
-      const p0 = parts[0].replace(/\[.*?\]|\(.*?\)/g, '').trim();
-      const p1 = parts[1].replace(/\[.*?\]|\(.*?\)/g, '').trim();
-      if (p0 && p1) {
-        candidates.push(`${p0} ${p1}`, `${p1} ${p0}`, p1, p0);
-      }
+      const sortedParts = [...parts].sort((a, b) => a.length - b.length);
+      sortedParts.forEach(p => candidates.push(p));
+      candidates.push(`${parts[0]} ${parts[1]}`, `${parts[1]} ${parts[0]}`);
     }
     if (cleanTitle) {
-      if (author && !cleanTitle.toLowerCase().includes(author.toLowerCase()) && !/channel|records|production|official|vevo/i.test(author)) {
-        candidates.push(`${cleanTitle} ${author}`.trim());
+      const flatClean = cleanTitle.replace(/[|]/g, ' ').replace(/\s{2,}/g, ' ').trim();
+      if (author && !flatClean.toLowerCase().includes(author.toLowerCase()) && !/channel|records|production|official|vevo/i.test(author)) {
+        candidates.push(`${flatClean} ${author}`.trim());
       }
-      candidates.push(cleanTitle);
+      candidates.push(flatClean);
     }
 
     let matchedSong = null;

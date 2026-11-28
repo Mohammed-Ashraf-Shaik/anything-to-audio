@@ -256,6 +256,21 @@ async def recognize_file(file: UploadFile = File(...)):
             source_info=source_info,
             allow_metadata_fallback=False,
         )
+
+        # If acoustic fingerprinting missed on a video upload, read on-screen video text via OCR as fallback
+        video_exts = {"mp4", "mkv", "mov", "avi", "webm", "flv", "wmv", "m4v", "3gp", "ts"}
+        if not result.get("matched") and ext in video_exts:
+            ocr_texts = await MediaProcessor.extract_video_text_candidates(media_path=temp_upload)
+            if ocr_texts:
+                source_info["ocr_texts"] = ocr_texts
+                ocr_resolved = await recognizer.resolve_song_from_metadata(
+                    {"ocr_texts": ocr_texts},
+                    allow_filename_guess=False,
+                )
+                if ocr_resolved and ocr_resolved.get("matched"):
+                    return ocr_resolved
+                return recognizer._build_not_found_response(source_info)
+
         return result
 
     except HTTPException:

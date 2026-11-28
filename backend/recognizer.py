@@ -1,16 +1,14 @@
 import os
 import re
-import json
 import asyncio
 import urllib.parse
-import urllib.request
 import logging
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 
 # Import config first so FFmpeg is on PATH before pydub / shazamio initialize
 from backend.config import FFMPEG_PATH, SHAZAM_TIMEOUT_SECONDS
-from backend.media_processor import MediaProcessor
+from backend.media_processor import MediaProcessor, _clean_video_title, _split_ranked_title_segments
 from shazamio import Shazam
 
 logger = logging.getLogger("SonicAM.Recognizer")
@@ -57,16 +55,6 @@ def _extract_provider_links(hub: Dict[str, Any], search_query: str) -> Dict[str,
     }
 
 
-def _tokens_overlap(query: str, candidate_text: str) -> bool:
-    """Verify at least one meaningful keyword from the search query appears in the catalog match."""
-    stop = {"the", "and", "for", "with", "from", "feat", "ft", "song", "music", "audio", "video", "official"}
-    q_tokens = {t for t in re.findall(r'[a-z0-9]{2,}', query.lower()) if t not in stop}
-    if not q_tokens:
-        return True
-    c_lower = candidate_text.lower()
-    return any(tok in c_lower for tok in q_tokens)
-
-
 class SongRecognizer:
     def __init__(self):
         self.shazam = Shazam()
@@ -85,8 +73,12 @@ class SongRecognizer:
         allow_metadata_fallback: bool = True,
     ) -> Dict[str, Any]:
         """
-        Recognize song from an audio file using multi-window Shazam acoustic landmark fingerprinting.
-        Probes strategic windows across longer clips so spoken/silent intros don't defeat matching.
+        Primary Recognition Pipeline (Acoustic First):
+        1. Standard Shazam acoustic landmark fingerprinting on the primary clip.
+        2. Multi-window scanning across longer audio (14s, 26s, 38s) to skip intros/speech.
+        3. FFmpeg acoustic signal rescue variants (center-vocal suppression + slowed/sped-up pitch-tempo recovery).
+        4. If all acoustic methods miss and allow_metadata_fallback=True, resolve from multi-signal
+           metadata (Content ID, video descriptions, ranked title segments, URL slugs, chapters, and OCR text).
         """
         if not file_path or not file_path.exists():
             if allow_metadata_fallback:
@@ -98,6 +90,7 @@ class SongRecognizer:
         logger.info(f"Starting acoustic fingerprint analysis on: {file_path}")
         recognition_result: Dict[str, Any] = {}
         matched_window_offset = 0.0
+        matched_variant = "standard"
 
         try:
             recognition_result = await self._recognize_single_window(file_path)
@@ -107,7 +100,9 @@ class SongRecognizer:
             if (not track or not track.get("title")) and file_path.suffix.lower() == ".wav":
                 duration = MediaProcessor.get_wav_duration(file_path)
                 probe_starts: List[float] = []
-                if duration >= 32:
+                if duration >= 40:
+                    probe_starts = [14.0, 26.0, 36.0]
+                elif duration >= 32:
                     probe_starts = [14.0, 26.0]
                 elif duration >= 17:
                     probe_starts = [max(6.0, round(duration * 0.42, 1))]
@@ -122,11 +117,31 @@ class SongRecognizer:
                         if alt_res.get("track") and alt_res["track"].get("title"):
                             recognition_result = alt_res
                             matched_window_offset = offset_s
+                            track = alt_res.get("track")
                             break
                     except Exception as win_err:
                         logger.debug(f"Secondary window at {offset_s}s error: {win_err}")
                     finally:
                         MediaProcessor.cleanup_file(slice_wav)
+
+            # Acoustic Signal Rescue: vocal suppression & slowed/sped-up pitch-tempo compensation
+            if (not track or not track.get("title")) and file_path.suffix.lower() == ".wav":
+                variants = await MediaProcessor.create_acoustic_rescue_variants(file_path)
+                try:
+                    for v_label, v_path in variants:
+                        try:
+                            logger.info(f"Trying acoustic signal rescue variant: {v_label}")
+                            v_res = await self._recognize_single_window(v_path)
+                            if v_res.get("track") and v_res["track"].get("title"):
+                                recognition_result = v_res
+                                track = v_res.get("track")
+                                matched_variant = v_label
+                                break
+                        except Exception as v_err:
+                            logger.debug(f"Rescue variant {v_label} note: {v_err}")
+                finally:
+                    for _, v_path in variants:
+                        MediaProcessor.cleanup_file(v_path)
 
         except Exception as e:
             logger.error(f"Shazam recognition call failed: {e}")
@@ -140,7 +155,7 @@ class SongRecognizer:
         matches = recognition_result.get("matches", [])
 
         if not track or not track.get("title"):
-            logger.info("No landmark matches found in global catalog.")
+            logger.info("No landmark matches found across standard & rescue acoustic passes.")
             if allow_metadata_fallback:
                 resolved = await self.resolve_song_from_metadata(source_info, allow_filename_guess=False)
                 if resolved:
@@ -205,6 +220,7 @@ class SongRecognizer:
             "success": True,
             "matched": True,
             "match_source": "acoustic_fingerprint",
+            "match_variant": matched_variant,
             "song": {
                 "title": title,
                 "artist": artist,
@@ -232,8 +248,9 @@ class SongRecognizer:
         allow_filename_guess: bool = False,
     ) -> Optional[Dict[str, Any]]:
         """
-        Resolve a song from explicit search queries, Content ID tags, or link titles using iTunes catalog.
-        Refuses to fabricate matches from generic local filenames (e.g., recording_01.wav, IMG_1234.mp4).
+        Multi-signal fallback resolver when all acoustic methods fail:
+        Combines Content ID tags, video/page descriptions, ranked title segments, chapters,
+        URL slugs, and video/thumbnail OCR text, verifying every candidate against iTunes & Deezer.
         """
         if not source_info:
             return None
@@ -249,9 +266,13 @@ class SongRecognizer:
                 "source_info": source_info,
             }
 
-        raw_title = source_info.get("source_track") or source_info.get("source_title")
-        raw_artist = source_info.get("source_artist") or source_info.get("source_uploader")
+        raw_title = source_info.get("source_track") or source_info.get("source_title") or ""
+        raw_artist = source_info.get("source_artist") or source_info.get("source_uploader") or ""
         thumbnail = source_info.get("source_thumbnail")
+        description = source_info.get("source_description") or ""
+        webpage_url = source_info.get("webpage_url") or ""
+        chapters = source_info.get("source_chapters") or []
+        ocr_texts = source_info.get("ocr_texts") or []
 
         if not raw_title and allow_filename_guess and source_info.get("filename"):
             fname = os.path.splitext(source_info["filename"])[0]
@@ -259,70 +280,60 @@ class SongRecognizer:
             if candidate_fname and not GENERIC_FILENAME_RE.match(candidate_fname):
                 raw_title = candidate_fname
 
-        if not raw_title:
-            return None
-
-        clean_title = re.sub(r'\[.*?\]|\(.*?\)', '', str(raw_title))
-        for noise in (
-            'Official Music Video', 'Official Video', 'Music Video', 'Official Audio',
-            'Lyric Video', 'Lyrics', '4K Remaster', 'Remastered', 'Visualizer',
-            'HD', '4K', 'Full Song', 'Audio', 'Video', 'HQ',
-        ):
-            clean_title = re.sub(rf'\b{re.escape(noise)}\b', '', clean_title, flags=re.IGNORECASE)
-        clean_title = re.sub(r'[\"\'\|\#]', '', clean_title)
-        clean_title = re.sub(r'\s{2,}', ' ', clean_title).strip()
-
-        if re.match(r'^https?://', clean_title, re.IGNORECASE) or len(clean_title) < 2:
-            return None
-
-        if GENERIC_FILENAME_RE.match(clean_title):
-            return None
-
-        candidates = []
-        if raw_artist and str(raw_artist).lower() not in clean_title.lower() and not re.match(r'^https?://', str(raw_artist), re.IGNORECASE):
-            candidates.append(f"{clean_title} {raw_artist}".strip())
-        candidates.append(clean_title)
-
-        parts = re.split(r'\s*[-—:|]\s*', str(raw_title))
-        if len(parts) >= 2:
-            p0 = re.sub(r'\[.*?\]|\(.*?\)', '', parts[0]).strip()
-            p1 = re.sub(r'\[.*?\]|\(.*?\)', '', parts[1]).strip()
-            if p0 and p1 and not re.match(r'^https?://', p0, re.IGNORECASE) and not re.match(r'^https?://', p1, re.IGNORECASE):
-                candidates.append(f"{p0} {p1}".strip())
-                candidates.append(f"{p1} {p0}".strip())
-
-        loop = asyncio.get_running_loop()
-
-        def _search_itunes():
-            for query in candidates:
-                if not query or len(query) < 2 or re.match(r'^https?://', query, re.IGNORECASE):
-                    continue
-                try:
-                    url = f"https://itunes.apple.com/search?term={urllib.parse.quote(query)}&entity=song&limit=3"
-                    req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-                    with urllib.request.urlopen(req, timeout=5) as resp:
-                        data = json.loads(resp.read().decode())
-                        for item in data.get("results", []):
-                            candidate_label = f"{item.get('trackName', '')} {item.get('artistName', '')}"
-                            if _tokens_overlap(query, candidate_label):
-                                return item
-                except Exception as e:
-                    logger.debug(f"iTunes lookup error for '{query}': {e}")
-            return None
-
-        itunes_item = await loop.run_in_executor(None, _search_itunes)
+        candidates: List[str] = []
         has_content_id = bool(source_info.get("source_track") and source_info.get("source_artist"))
+        if has_content_id:
+            candidates.append(f"{source_info['source_track']} {source_info['source_artist']}".strip())
+            candidates.append(source_info["source_track"])
+
+        # 1. Description cues ('Song:', 'Music:', 'Track:', '🎵', 'Artist - Song')
+        if description:
+            candidates.extend(MediaProcessor.extract_description_candidates(description))
+
+        # 2. Chapters
+        for ch in chapters:
+            cleaned_ch = _clean_video_title(str(ch), keep_separators=False)
+            if 3 <= len(cleaned_ch) <= 70 and cleaned_ch.lower() not in ("intro", "outro", "tutorial"):
+                candidates.append(cleaned_ch)
+
+        # 3. Title segments (prioritizing concise song phrases over tutorial prefixes)
+        if raw_title:
+            clean_title = _clean_video_title(str(raw_title), keep_separators=False)
+            if not re.match(r'^https?://', clean_title, re.IGNORECASE) and not GENERIC_FILENAME_RE.match(clean_title):
+                candidates.extend(_split_ranked_title_segments(str(raw_title)))
+                if raw_artist and str(raw_artist).lower() not in clean_title.lower() and not re.match(r'^https?://', str(raw_artist), re.IGNORECASE):
+                    candidates.append(f"{clean_title} {raw_artist}".strip())
+                candidates.append(clean_title)
+
+        # 4. URL slug & query hints
+        if webpage_url:
+            candidates.extend(MediaProcessor.extract_url_candidates(webpage_url))
+
+        # 5. Pre-extracted video OCR text (if provided)
+        for txt in ocr_texts:
+            cleaned_ocr = _clean_video_title(str(txt), keep_separators=False)
+            if len(cleaned_ocr) >= 3 and not GENERIC_FILENAME_RE.match(cleaned_ocr):
+                candidates.append(cleaned_ocr)
+
+        catalog_hit = await MediaProcessor.search_catalog_by_candidates(candidates)
+
+        # 6. Lazy Thumbnail OCR ONLY if earlier text/description/title/URL signals yielded nothing
+        if not catalog_hit and thumbnail and not ocr_texts:
+            lazy_ocr = await MediaProcessor.extract_video_text_candidates(thumbnail_url=thumbnail)
+            if lazy_ocr:
+                catalog_hit = await MediaProcessor.search_catalog_by_candidates(lazy_ocr)
+
         match_source = "content_id" if has_content_id else "catalog_lookup"
 
-        if itunes_item:
-            title = itunes_item.get("trackName") or clean_title
-            artist = itunes_item.get("artistName") or (raw_artist or "Artist")
-            album = itunes_item.get("collectionName") or "Single Release"
-            preview_url = itunes_item.get("previewUrl")
-            cover_art = (itunes_item.get("artworkUrl100") or "").replace("100x100bb", "600x600bb") or thumbnail
-            release_year = (itunes_item.get("releaseDate") or "")[:4]
-            genre = itunes_item.get("primaryGenreName") or "Music"
-            apple_music = itunes_item.get("trackViewUrl")
+        if catalog_hit:
+            title = catalog_hit["title"]
+            artist = catalog_hit["artist"]
+            album = catalog_hit["album"] or "Single Release"
+            preview_url = catalog_hit["preview_url"]
+            cover_art = catalog_hit["cover_art"] or thumbnail
+            release_year = catalog_hit["release_year"]
+            genre = catalog_hit["genre"]
+            apple_music = catalog_hit["apple_music"]
         elif has_content_id:
             title = source_info["source_track"]
             artist = source_info["source_artist"]
@@ -376,6 +387,11 @@ class SongRecognizer:
             fallback_track = {
                 "title": info["embedded_title"],
                 "artist": info.get("embedded_artist") or "Unknown Artist",
+            }
+        elif info.get("ocr_texts"):
+            fallback_track = {
+                "title": info["ocr_texts"][0],
+                "artist": "Detected Video Text",
             }
         return {
             "success": True,

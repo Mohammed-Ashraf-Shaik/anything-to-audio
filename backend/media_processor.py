@@ -5,6 +5,7 @@ import json
 import time
 import uuid
 import wave
+import shutil
 import socket
 import asyncio
 import logging
@@ -86,6 +87,8 @@ NOISE_TITLE_TAGS = (
     "Official Music Video", "Official Video", "Official Audio", "Music Video",
     "Lyric Video", "Lyrics", "4K Remaster", "Remastered", "Visualizer",
     "Full Song", "Audio", "Video", "HQ", "HD", "4K", "Shorts", "Short", "Topic",
+    "Ultra Slowed", "Super Slowed", "Slowed + Reverb", "Slowed & Reverb", "Slowed", "Sped Up",
+    "How To Make", "For Free", "Tutorial", "Voice Watermark", "Watermark",
 )
 
 BROWSER_HEADERS = {
@@ -107,14 +110,35 @@ def _unescape_json_fragment(raw: str) -> str:
         return html.unescape(raw)
 
 
-def _clean_video_title(raw_title: str) -> str:
-    """Strip common video suffixes, brackets, and hashtags to isolate track keywords."""
+def _clean_video_title(raw_title: str, keep_separators: bool = True) -> str:
+    """Strip common video suffixes, brackets, and hashtags while optionally preserving title separators."""
     cleaned = re.sub(r'#\w+', '', raw_title)
     cleaned = re.sub(r'[\(\[\{].*?[\)\]\}]', '', cleaned)
     for noise in NOISE_TITLE_TAGS:
         cleaned = re.sub(rf'\b{re.escape(noise)}\b', '', cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r'["\'#|]+', '', cleaned)
+    if keep_separators:
+        cleaned = re.sub(r'["\'#]+', '', cleaned)
+    else:
+        cleaned = re.sub(r'["\'#|]+', '', cleaned)
     return re.sub(r'\s{2,}', ' ', cleaned).strip()
+
+
+def _split_ranked_title_segments(raw_title: str) -> List[str]:
+    """
+    Split titles like 'How To Make Viral Beat Tutorial | FUNK BALANÇAR #phonk'
+    into cleaned candidate queries, prioritizing concise song-like segments over tutorial chatter.
+    """
+    segments: List[str] = []
+    for raw_part in re.split(r'\s*[\|—:]\s*|\s+-\s+', raw_title):
+        seg = _clean_video_title(raw_part, keep_separators=False).strip(" -—:|")
+        if len(seg) >= 2 and seg not in segments:
+            segments.append(seg)
+
+    if len(segments) >= 2:
+        # Shorter concise segments (e.g. 'FUNK BALANÇAR') are usually the track name vs verbose tutorial intros
+        tutorial_words = re.compile(r'\b(?:tutorial|how to|viral|watermark|free|making|cook(?:ing)?|fl\s*studio|like)\b', re.IGNORECASE)
+        segments.sort(key=lambda s: (bool(tutorial_words.search(s)), len(s)))
+    return segments
 
 
 def _is_disallowed_ip(ip_str: str) -> bool:
@@ -508,13 +532,124 @@ class MediaProcessor:
         logger.error(f"FFmpeg stream demuxing failed: {last_err[-400:]}")
         raise RuntimeError(f"FFmpeg stream extraction failed: {last_err[-200:]}")
 
+    @staticmethod
+    def _score_catalog_hit(query: str, track_name: str, artist_name: str) -> int:
+        """Score how well a catalog result matches the query; returns 0 if unrelated."""
+        stop = {"the", "and", "for", "with", "from", "feat", "ft", "song", "music", "audio", "video", "official", "slowed", "reverb"}
+        q_tokens = {t for t in re.findall(r'[a-z0-9]{2,}', query.lower()) if t not in stop}
+        if not q_tokens:
+            return 1
+        target = f"{track_name} {artist_name}".lower()
+        t_tokens = set(re.findall(r'[a-z0-9]{2,}', target))
+        overlap = len(q_tokens & t_tokens)
+        if overlap == 0:
+            # Allow ASCII-folded accent match (e.g., BALANCAR vs BALANÇAR)
+            import unicodedata
+            norm_q = {unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode() for t in q_tokens}
+            norm_t = unicodedata.normalize("NFKD", target).encode("ascii", "ignore").decode()
+            if not any(nt and nt in norm_t for nt in norm_q):
+                return 0
+            overlap = 1
+        # Require at least half of short query tokens (or >=2 for longer queries) to prevent random hits
+        min_req = 1 if len(q_tokens) <= 2 else max(2, len(q_tokens) // 2)
+        if overlap < min_req:
+            return 0
+        exact_bonus = 3 if query.strip().lower() in track_name.lower() else 0
+        return overlap + exact_bonus
+
+    @classmethod
+    async def search_catalog_by_candidates(cls, candidates: List[str]) -> Optional[Dict[str, Any]]:
+        """
+        Query iTunes Search API and Deezer Search API across ranked candidate queries,
+        returning the strongest verified catalog match (with artwork + preview stream).
+        """
+        clean_cands: List[str] = []
+        seen = set()
+        for q in candidates:
+            q_s = re.sub(r'\s{2,}', ' ', str(q or "")).strip()
+            if len(q_s) < 2 or re.match(r'^https?://', q_s, re.IGNORECASE):
+                continue
+            key = q_s.lower()
+            if key not in seen:
+                seen.add(key)
+                clean_cands.append(q_s)
+
+        if not clean_cands:
+            return None
+
+        loop = asyncio.get_running_loop()
+
+        def _search_sync() -> Optional[Dict[str, Any]]:
+            for query in clean_cands[:12]:
+                # 1. iTunes Search
+                try:
+                    url = f"https://itunes.apple.com/search?term={urllib.parse.quote(query)}&entity=song&limit=4"
+                    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        data = json.loads(resp.read().decode())
+                        best_item = None
+                        best_score = 0
+                        for item in data.get("results", []):
+                            sc = cls._score_catalog_hit(query, item.get("trackName", ""), item.get("artistName", ""))
+                            if sc > best_score:
+                                best_score = sc
+                                best_item = item
+                        if best_item:
+                            return {
+                                "title": best_item.get("trackName") or query,
+                                "artist": best_item.get("artistName") or "Artist",
+                                "album": best_item.get("collectionName") or "Single Release",
+                                "preview_url": best_item.get("previewUrl"),
+                                "cover_art": (best_item.get("artworkUrl100") or "").replace("100x100bb", "600x600bb"),
+                                "release_year": (best_item.get("releaseDate") or "")[:4] or None,
+                                "genre": best_item.get("primaryGenreName") or "Music",
+                                "apple_music": best_item.get("trackViewUrl"),
+                            }
+                except Exception as e:
+                    logger.debug(f"iTunes catalog note for '{query}': {e}")
+
+                # 2. Deezer Search Fallback
+                try:
+                    dz_url = f"https://api.deezer.com/search?q={urllib.parse.quote(query)}&limit=4"
+                    req = urllib.request.Request(dz_url, headers={"User-Agent": "Mozilla/5.0"})
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        dz_data = json.loads(resp.read().decode())
+                        best_dz = None
+                        best_score = 0
+                        for item in dz_data.get("data", []):
+                            t_name = item.get("title") or ""
+                            a_name = (item.get("artist") or {}).get("name", "")
+                            sc = cls._score_catalog_hit(query, t_name, a_name)
+                            if sc > best_score:
+                                best_score = sc
+                                best_dz = item
+                        if best_dz:
+                            alb = best_dz.get("album") or {}
+                            return {
+                                "title": best_dz.get("title") or query,
+                                "artist": (best_dz.get("artist") or {}).get("name") or "Artist",
+                                "album": alb.get("title") or "Single Release",
+                                "preview_url": best_dz.get("preview"),
+                                "cover_art": alb.get("cover_xl") or alb.get("cover_big") or "",
+                                "release_year": None,
+                                "genre": "Music",
+                                "apple_music": None,
+                            }
+                except Exception as e:
+                    logger.debug(f"Deezer catalog note for '{query}': {e}")
+
+            return None
+
+        return await loop.run_in_executor(None, _search_sync)
+
     @classmethod
     async def resolve_youtube_fallback(cls, clean_url: str) -> Optional[Dict[str, Any]]:
         """
-        Resilient fallback for YouTube videos & Shorts when datacenter IPs face extraction blocks:
-        1. Inspects YouTube HTML for verified Content ID music metadata (with proper JSON unescaping).
+        Resilient multi-signal fallback for YouTube videos & Shorts when extraction faces blocks:
+        1. Inspects YouTube HTML for verified Content ID music tags AND full video description.
         2. Queries YouTube oEmbed + NoEmbed for canonical title/author/thumbnail.
-        3. Queries iTunes Search API and extracts official 20s preview WAV for acoustic confirmation.
+        3. Builds prioritized candidates from Content ID, description, concise title segments,
+           URL slugs, and thumbnail OCR, verifying against iTunes & Deezer catalogs.
         """
         loop = asyncio.get_running_loop()
 
@@ -523,6 +658,7 @@ class MediaProcessor:
             raw_title = ""
             author = ""
             thumbnail = ""
+            description = ""
 
             canonical_url = clean_url
             vid_m = re.search(r'(?:v=|/shorts/|youtu\.be/|/v/|embed/|live/)([a-zA-Z0-9_-]{11})', clean_url)
@@ -533,8 +669,20 @@ class MediaProcessor:
 
             try:
                 req = urllib.request.Request(canonical_url, headers=BROWSER_HEADERS)
-                with urllib.request.urlopen(req, timeout=5) as resp:
+                with urllib.request.urlopen(req, timeout=6) as resp:
                     page_html = resp.read().decode("utf-8", errors="replace")
+
+                    m_desc = re.search(r'"shortDescription":"((?:\\.|[^"\\])*)"', page_html)
+                    if m_desc:
+                        description = _unescape_json_fragment(m_desc.group(1)).strip()
+                    if not description:
+                        m_attr_d = re.search(r'"attributedDescription":\{"content":"((?:\\.|[^"\\])*)"', page_html)
+                        if m_attr_d:
+                            description = _unescape_json_fragment(m_attr_d.group(1)).strip()
+                    if not description:
+                        m_meta_d = re.search(r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']+)["\']', page_html, re.IGNORECASE)
+                        if m_meta_d:
+                            description = html.unescape(m_meta_d.group(1)).strip()
 
                     m_attr = re.search(
                         r'"imageStyle":"VIDEO_ATTRIBUTE_IMAGE_STYLE_SQUARE","title":"((?:\\.|[^"\\])*)","subtitle":"((?:\\.|[^"\\])*)"(?:,"secondarySubtitle":\{"content":"((?:\\.|[^"\\])*)"\})?',
@@ -589,10 +737,10 @@ class MediaProcessor:
                 except Exception as e:
                     logger.debug(f"oEmbed lookup note ({endpoint[:30]}): {e}")
 
-            return music_info, raw_title, author, thumbnail
+            return music_info, raw_title, author, thumbnail, description
 
-        music_info, raw_title, author, thumbnail = await loop.run_in_executor(None, _fetch_page_and_oembed)
-        if not music_info and not raw_title:
+        music_info, raw_title, author, thumbnail, description = await loop.run_in_executor(None, _fetch_page_and_oembed)
+        if not music_info and not raw_title and not description:
             return None
 
         if music_info:
@@ -600,52 +748,48 @@ class MediaProcessor:
             if music_info.get("artist"):
                 author = music_info["artist"]
         else:
-            clean_title = _clean_video_title(raw_title)
+            clean_title = _clean_video_title(raw_title, keep_separators=False)
 
-        def _search_itunes():
-            candidates = []
-            if music_info:
-                if music_info.get("artist"):
-                    candidates.append(f"{music_info['title']} {music_info['artist']}")
-                candidates.append(music_info["title"])
+        candidates: List[str] = []
+        if music_info:
+            if music_info.get("artist"):
+                candidates.append(f"{music_info['title']} {music_info['artist']}")
+            candidates.append(music_info["title"])
 
-            parts = [p.strip() for p in re.split(r'\s*[-—:|]\s*', clean_title) if p.strip()]
-            if len(parts) >= 2:
-                candidates.extend([f"{parts[0]} {parts[1]}", f"{parts[1]} {parts[0]}", parts[1], parts[0]])
+        # Priority: explicit song lines in description + concise pipe/dash segments from title
+        desc_candidates = cls.extract_description_candidates(description)
+        title_segments = _split_ranked_title_segments(raw_title) if raw_title else []
 
-            if clean_title:
-                if author and author.lower() not in clean_title.lower() and not re.search(
-                    r'world|channel|records|production|official|vevo', author, re.IGNORECASE
-                ):
-                    candidates.append(f"{clean_title} {author}".strip())
-                candidates.append(clean_title.strip())
+        # If title segments contain both a concise track segment and a tutorial intro, prioritize description + concise segment first
+        candidates.extend(desc_candidates)
+        candidates.extend(title_segments)
+        if len(title_segments) >= 2:
+            candidates.append(f"{title_segments[0]} {title_segments[1]}")
+        if clean_title:
+            if author and author.lower() not in clean_title.lower() and not re.search(
+                r'world|channel|records|production|official|vevo', author, re.IGNORECASE
+            ):
+                candidates.append(f"{clean_title} {author}".strip())
+            candidates.append(clean_title)
+        candidates.extend(cls.extract_url_candidates(clean_url))
 
-            for q in candidates:
-                if not q or len(q) < 2:
-                    continue
-                try:
-                    itunes_url = f"https://itunes.apple.com/search?term={urllib.parse.quote(q)}&entity=song&limit=1"
-                    req = urllib.request.Request(itunes_url, headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req, timeout=5) as resp:
-                        data = json.loads(resp.read().decode())
-                        if data.get("resultCount", 0) > 0:
-                            return data
-                except Exception as e:
-                    logger.debug(f"iTunes query note for '{q}': {e}")
-            return None
+        catalog_hit = await cls.search_catalog_by_candidates(candidates)
 
-        itunes_data = await loop.run_in_executor(None, _search_itunes)
+        # Last-resort visual signal: read on-screen text from video thumbnail via OCR if catalog didn't match yet
+        if not catalog_hit and thumbnail:
+            ocr_cands = await cls.extract_video_text_candidates(thumbnail_url=thumbnail)
+            if ocr_cands:
+                catalog_hit = await cls.search_catalog_by_candidates(ocr_cands)
 
-        if itunes_data and itunes_data.get("resultCount", 0) > 0:
-            item = itunes_data["results"][0]
-            track_name = item.get("trackName", clean_title)
-            artist_name = item.get("artistName", author)
-            album_name = item.get("collectionName", "") or (music_info.get("album") if music_info else "Single Release")
-            genre_name = item.get("primaryGenreName") or "Music"
-            release_date = (item.get("releaseDate") or "")[:4]
-            preview_url = item.get("previewUrl")
-            cover_art = (item.get("artworkUrl100") or "").replace("100x100bb", "600x600bb") or thumbnail
-            apple_music = item.get("trackViewUrl")
+        if catalog_hit:
+            track_name = catalog_hit["title"]
+            artist_name = catalog_hit["artist"]
+            album_name = catalog_hit["album"] or (music_info.get("album") if music_info else "Single Release")
+            genre_name = catalog_hit["genre"]
+            release_date = catalog_hit["release_year"]
+            preview_url = catalog_hit["preview_url"]
+            cover_art = catalog_hit["cover_art"] or thumbnail
+            apple_music = catalog_hit["apple_music"]
             match_source = "content_id" if music_info else "catalog_lookup"
         elif music_info:
             track_name = music_info["title"]
@@ -657,25 +801,8 @@ class MediaProcessor:
             cover_art = thumbnail
             apple_music = None
             match_source = "content_id"
-        elif clean_title:
-            parts = [p.strip() for p in re.split(r'\s*[-—:|]\s*', clean_title) if p.strip()]
-            if len(parts) >= 2:
-                artist_name, track_name = parts[0], parts[1]
-            else:
-                track_name = clean_title
-                artist_name = (
-                    author
-                    if (author and not re.search(r'world|channel|records|production|official|vevo', author, re.IGNORECASE))
-                    else "Music Artist"
-                )
-            album_name = "Single Release"
-            genre_name = "Music"
-            release_date = None
-            preview_url = None
-            cover_art = thumbnail
-            apple_music = None
-            match_source = "catalog_lookup"
         else:
+            # Never fabricate fake song names from unverified tutorial/clickbait video titles
             return None
 
         search_q = urllib.parse.quote(f"{track_name} {artist_name}")
@@ -713,6 +840,7 @@ class MediaProcessor:
                             "source_title": raw_title or track_name,
                             "source_uploader": author,
                             "source_thumbnail": cover_art,
+                            "source_description": description[:1500] if description else None,
                             "webpage_url": clean_url,
                             "fallback_song": song_dict,
                         },
@@ -731,6 +859,7 @@ class MediaProcessor:
                     "source_title": raw_title or track_name,
                     "source_uploader": author,
                     "source_thumbnail": cover_art,
+                    "source_description": description[:1500] if description else None,
                     "webpage_url": clean_url,
                 },
             },
@@ -1195,6 +1324,293 @@ class MediaProcessor:
         return None
 
     @staticmethod
+    def extract_description_candidates(description: str) -> List[str]:
+        """
+        Extract prioritized song/artist candidate queries from video or webpage descriptions:
+        1. Explicit labels ('Song:', 'Music:', 'Track:', 'BGM:', 'Audio:', 'OST:')
+        2. Music-emoji tagged lines ('🎵 ...', '🎶 ...', '🎧 ...')
+        3. Timestamp/chapter tracks ('0:15 - Track Name') and 'song by Artist - Track'
+        4. Concise lines containing mix modifiers like '(Slowed)' or '(Sped up)'
+        """
+        if not description:
+            return []
+
+        tier1: List[str] = []
+        tier2: List[str] = []
+        tier3: List[str] = []
+
+        label_re = re.compile(
+            r'(?:^|\||\b)(?:song|track|music|audio|bgm|ost|soundtrack|background\s+music|now\s+playing|song\s+name)\s*[:\-–—]\s*([^\n\r|#]{2,90})',
+            re.IGNORECASE,
+        )
+        emoji_re = re.compile(r'[🎵🎶🎧💿♪♫]\s*([^\n\r#]{2,90})')
+        by_re = re.compile(r'\bsong\s+by\s+([^\n\r(#]{2,80})', re.IGNORECASE)
+        chapter_re = re.compile(r'^\s*\d{1,2}:\d{2}(?::\d{2})?\s*[-–—:|]?\s*([^\n\r#]{2,80})', re.IGNORECASE)
+        variant_re = re.compile(r'^([^\n\r#]{2,60})\s*\((?:slowed|ultra\s*slowed|super\s*slowed|sped\s*up|reverb|remix|official)[^)]*\)\s*$', re.IGNORECASE)
+
+        for raw_line in description.splitlines():
+            line = raw_line.strip()
+            if not line or len(line) > 180 or "http://" in line.lower() or "https://" in line.lower():
+                continue
+
+            for m in label_re.finditer(line):
+                cand = _clean_video_title(m.group(1), keep_separators=False)
+                if 2 <= len(cand) <= 75:
+                    tier1.append(cand)
+
+            for m in emoji_re.finditer(line):
+                cand = _clean_video_title(m.group(1), keep_separators=False)
+                if 2 <= len(cand) <= 75:
+                    tier1.append(cand)
+
+            m_by = by_re.search(line)
+            if m_by:
+                cand = _clean_video_title(m_by.group(1), keep_separators=False)
+                if 2 <= len(cand) <= 75:
+                    tier2.append(cand)
+
+            m_ch = chapter_re.match(line)
+            if m_ch:
+                cand = _clean_video_title(m_ch.group(1), keep_separators=False)
+                if 2 <= len(cand) <= 75 and cand.lower() not in ("intro", "outro", "ending", "start", "tutorial"):
+                    tier2.append(cand)
+
+            m_var = variant_re.match(line)
+            if m_var:
+                cand = _clean_video_title(m_var.group(1), keep_separators=False)
+                if 2 <= len(cand) <= 60:
+                    tier2.append(cand)
+
+            if " - " in line and line.count(" ") <= 10 and not line.startswith("#"):
+                cand = _clean_video_title(line, keep_separators=False)
+                if 3 <= len(cand) <= 70:
+                    tier3.append(cand)
+
+        seen = set()
+        ordered: List[str] = []
+        for c in tier1 + tier2 + tier3:
+            key = c.lower()
+            if key not in seen:
+                seen.add(key)
+                ordered.append(c)
+        return ordered[:10]
+
+    @staticmethod
+    def extract_url_candidates(raw_url: str) -> List[str]:
+        """
+        Analyze URL query parameters and readable path slugs to extract song/artist names
+        when present in links (ignoring opaque video IDs, hashes, and boilerplate route names).
+        """
+        if not raw_url:
+            return []
+        try:
+            parsed = urllib.parse.urlparse(raw_url)
+        except Exception:
+            return []
+
+        candidates: List[str] = []
+        qs = urllib.parse.parse_qs(parsed.query)
+        for key in ("title", "song", "track", "music", "name", "q", "query", "term"):
+            for val in qs.get(key, []):
+                cleaned = _clean_video_title(urllib.parse.unquote_plus(val), keep_separators=False)
+                if 3 <= len(cleaned) <= 80:
+                    candidates.append(cleaned)
+
+        skip_words = {
+            "watch", "shorts", "short", "reel", "reels", "video", "videos", "audio",
+            "track", "tracks", "song", "songs", "album", "artist", "music", "embed",
+            "post", "posts", "status", "clip", "clips", "live", "play", "player",
+            "download", "share", "us", "en", "uk", "in", "v1", "v2", "api", "html",
+        }
+        opaque_id_re = re.compile(r'^(?:[a-zA-Z0-9_-]{11}|[0-9a-f]{16,}|\d+|i[a-zA-Z0-9_-]{8,})$')
+
+        segments = [urllib.parse.unquote(seg) for seg in parsed.path.split("/") if seg]
+        slug_parts: List[str] = []
+        for seg in reversed(segments):
+            stem = re.sub(r'\.(?:mp4|mp3|wav|m4a|webm|mov|html?|php|asp)$', '', seg, flags=re.IGNORECASE)
+            if not stem or stem.lower() in skip_words or opaque_id_re.match(stem):
+                continue
+            words = [w for w in re.split(r'[-_+]+', stem) if w and not w.isdigit()]
+            if len(words) >= 2 or (len(words) == 1 and len(words[0]) >= 4 and not re.search(r'\d', words[0])):
+                phrase = " ".join(words).strip()
+                if phrase.lower() not in skip_words and len(phrase) >= 3:
+                    slug_parts.append(_clean_video_title(phrase, keep_separators=False))
+
+        # Combine slug + preceding artist slug if URL looks like /artist/track-name
+        if len(slug_parts) >= 2:
+            candidates.append(f"{slug_parts[0]} {slug_parts[1]}".strip())
+        candidates.extend(slug_parts)
+
+        seen = set()
+        out: List[str] = []
+        for c in candidates:
+            k = c.lower()
+            if k not in seen and len(c) >= 3:
+                seen.add(k)
+                out.append(c)
+        return out[:6]
+
+    @classmethod
+    async def ocr_image_file(cls, image_path: Path) -> str:
+        """
+        Read visible on-screen text from a video keyframe or thumbnail using Tesseract OCR
+        (Linux/Docker/local) or built-in Windows.Media.Ocr on Windows.
+        """
+        if not image_path.exists():
+            return ""
+
+        tesseract_bin = shutil.which("tesseract")
+        if tesseract_bin:
+            try:
+                code, stdout, _ = await cls._run_subprocess(
+                    [tesseract_bin, str(image_path), "stdout", "--psm", "6"],
+                    timeout=10,
+                )
+                if code == 0 and stdout:
+                    return stdout.decode("utf-8", errors="replace").strip()
+            except Exception as e:
+                logger.debug(f"Tesseract OCR note: {e}")
+
+        if os.name == "nt":
+            abs_path = str(image_path.resolve()).replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+                "$null=[Windows.Storage.StorageFile,Windows.Storage,ContentType=WindowsRuntime]; "
+                "$null=[Windows.Graphics.Imaging.BitmapDecoder,Windows.Graphics.Imaging,ContentType=WindowsRuntime]; "
+                "$null=[Windows.Media.Ocr.OcrEngine,Windows.Foundation,ContentType=WindowsRuntime]; "
+                "$asTask=([System.WindowsRuntimeSystemExtensions].GetMethods()|Where-Object{$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'})[0]; "
+                "function Await($op,$t){$m=$asTask.MakeGenericMethod($t);$tk=$m.Invoke($null,@($op));$tk.Wait();$tk.Result}; "
+                f"$f=Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{abs_path}')) ([Windows.Storage.StorageFile]); "
+                "$s=Await ($f.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]); "
+                "$d=Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($s)) ([Windows.Graphics.Imaging.BitmapDecoder]); "
+                "$b=Await ($d.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap]); "
+                "$e=[Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); "
+                "if($e){$r=Await ($e.RecognizeAsync($b)) ([Windows.Media.Ocr.OcrResult]); Write-Output $r.Text}; "
+                "$s.Dispose()"
+            )
+            try:
+                code, stdout, _ = await cls._run_subprocess(
+                    ["powershell", "-NoProfile", "-Command", ps_script],
+                    timeout=10,
+                )
+                if code == 0 and stdout:
+                    return stdout.decode("utf-8", errors="replace").strip()
+            except Exception as e:
+                logger.debug(f"Windows OCR note: {e}")
+
+        return ""
+
+    @classmethod
+    async def extract_video_text_candidates(
+        cls,
+        media_path: Optional[Path] = None,
+        thumbnail_url: Optional[str] = None,
+    ) -> List[str]:
+        """Extract readable text lines from video keyframes (via FFmpeg) and/or thumbnail OCR."""
+        temp_images: List[Path] = []
+        raw_texts: List[str] = []
+        ffmpeg_bin = FFMPEG_PATH or "ffmpeg"
+
+        try:
+            if media_path and media_path.exists():
+                for sec in (2, 12):
+                    frame_path = cls.generate_temp_path("jpg")
+                    temp_images.append(frame_path)
+                    try:
+                        code, _, _ = await cls._run_subprocess(
+                            [ffmpeg_bin, "-y", "-ss", str(sec), "-i", str(media_path), "-frames:v", "1", "-q:v", "2", str(frame_path)],
+                            timeout=10,
+                        )
+                        if code == 0 and frame_path.exists() and frame_path.stat().st_size > 1000:
+                            txt = await cls.ocr_image_file(frame_path)
+                            if txt:
+                                raw_texts.append(txt)
+                    except Exception:
+                        pass
+
+            if not raw_texts and thumbnail_url and thumbnail_url.startswith(("http://", "https://")):
+                try:
+                    await cls.validate_public_url_async(thumbnail_url)
+                    thumb_path = cls.generate_temp_path("jpg")
+                    temp_images.append(thumb_path)
+                    loop = asyncio.get_running_loop()
+
+                    def _dl_thumb():
+                        req = urllib.request.Request(thumbnail_url, headers=BROWSER_HEADERS)
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            thumb_path.write_bytes(resp.read(3 * 1024 * 1024))
+
+                    await loop.run_in_executor(None, _dl_thumb)
+                    if thumb_path.exists() and thumb_path.stat().st_size > 500:
+                        txt = await cls.ocr_image_file(thumb_path)
+                        if txt:
+                            raw_texts.append(txt)
+                except Exception as e:
+                    logger.debug(f"Thumbnail OCR note: {e}")
+        finally:
+            for p in temp_images:
+                cls.cleanup_file(p)
+
+        candidates: List[str] = []
+        seen = set()
+        for block in raw_texts:
+            for line in block.splitlines():
+                cleaned = _clean_video_title(line, keep_separators=False)
+                # Keep lines with >= 2 words or >= 4 alphanumeric characters that look like readable titles
+                if len(re.findall(r'[A-Za-z0-9]{2,}', cleaned)) >= 1 and 3 <= len(cleaned) <= 65:
+                    key = cleaned.lower()
+                    if key not in seen:
+                        seen.add(key)
+                        candidates.append(cleaned)
+        return candidates[:6]
+
+    @classmethod
+    async def create_acoustic_rescue_variants(cls, wav_path: Path) -> List[Tuple[str, Path]]:
+        """
+        Generate targeted FFmpeg signal variants to recover songs buried under dialogue
+        or altered via Slowed+Reverb / Sped-Up edits when standard Shazam landmarks miss.
+        """
+        if not wav_path.exists():
+            return []
+        dur = cls.get_wav_duration(wav_path)
+        if dur < 5.0:
+            return []
+
+        start_s = 0.0 if dur < 18.0 else round(dur * 0.25, 1)
+        slice_dur = min(16.0, max(6.0, dur - start_s))
+        ffmpeg_bin = FFMPEG_PATH or "ffmpeg"
+
+        specs = [
+            ("vocal_suppress", "pan=stereo|c0=c0-0.75*c1|c1=c1-0.75*c0,highpass=f=70,lowpass=f=11000,dynaudnorm"),
+            ("speed_restore_slowed", "asetrate=44100*1.20,aresample=44100"),
+            ("speed_restore_spedup", "asetrate=44100*0.84,aresample=44100"),
+        ]
+
+        variants: List[Tuple[str, Path]] = []
+        for label, af_filter in specs:
+            out_wav = cls.generate_temp_path("wav")
+            cmd = [
+                ffmpeg_bin, "-y",
+                "-ss", str(start_s),
+                "-i", str(wav_path),
+                "-t", str(slice_dur),
+                "-af", af_filter,
+                "-acodec", "pcm_s16le",
+                "-ar", "44100",
+                "-ac", "2",
+                str(out_wav),
+            ]
+            try:
+                code, _, _ = await cls._run_subprocess(cmd, timeout=15)
+                if code == 0 and out_wav.exists() and out_wav.stat().st_size > 44:
+                    variants.append((label, out_wav))
+                else:
+                    cls.cleanup_file(out_wav)
+            except Exception:
+                cls.cleanup_file(out_wav)
+        return variants
+
+    @staticmethod
     def _extract_yt_info_dict(info: Dict[str, Any], clean_url: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
         """Normalize yt-dlp info dictionary (handling playlists/entries)."""
         if "entries" in info and info["entries"]:
@@ -1207,6 +1623,11 @@ class MediaProcessor:
             "source_artist": info.get("artist"),
             "source_track": info.get("track"),
             "source_album": info.get("album"),
+            "source_description": (info.get("description") or "")[:3000] if info.get("description") else None,
+            "source_chapters": [
+                c.get("title") for c in (info.get("chapters") or []) if isinstance(c, dict) and c.get("title")
+            ][:15],
+            "source_tags": (info.get("tags") or [])[:15],
             "source_duration": info.get("duration"),
             "source_thumbnail": info.get("thumbnail"),
             "webpage_url": info.get("webpage_url", clean_url),

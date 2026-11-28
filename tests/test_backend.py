@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from backend.config import FFMPEG_PATH, TEMP_DIR
-from backend.media_processor import MediaProcessor
+from backend.media_processor import MediaProcessor, _split_ranked_title_segments
 from backend.recognizer import SongRecognizer, GENERIC_FILENAME_RE
 from backend.main import app
 
@@ -223,6 +223,92 @@ class TestFastAPIEndpoints(unittest.TestCase):
             with self.assertRaises(HTTPException) as ctx3:
                 await recognize_file(file=bad_upload)
             self.assertEqual(ctx3.exception.status_code, 400)
+
+        asyncio.run(_run())
+
+
+class TestAdvancedMultiSignal(unittest.TestCase):
+    def test_split_ranked_title_segments_prioritizes_song_segment(self):
+        title = "Viral Voice Watermark Like KAMI For FREE Tutorial | FUNK BALANÇAR #phonk #brazilianfunk #funk"
+        segments = _split_ranked_title_segments(title)
+        self.assertGreaterEqual(len(segments), 2)
+        self.assertIn("FUNK BALANÇAR", segments)
+        self.assertEqual(segments[0], "FUNK BALANÇAR")
+
+    def test_extract_description_candidates(self):
+        description = (
+            "Check out this voice effect tutorial!\n"
+            "Song: FUNK BALANÇAR\n"
+            "Track: Anitor - FUNK BALANÇAR (Slowed)\n"
+            "Subscribe for more presets https://example.com"
+        )
+        candidates = MediaProcessor.extract_description_candidates(description)
+        self.assertTrue(
+            any("FUNK BALANÇAR" in c for c in candidates),
+            f"Expected FUNK BALANÇAR in {candidates}",
+        )
+
+    def test_extract_url_candidates(self):
+        url = "https://example.com/watch/Daft-Punk-Around-The-World?song=Harder%20Better%20Faster%20Stronger"
+        candidates = MediaProcessor.extract_url_candidates(url)
+        joined = " | ".join(c.lower() for c in candidates)
+        self.assertIn("around the world", joined)
+        self.assertIn("harder better faster stronger", joined)
+
+    def test_acoustic_rescue_variants_and_recognizer_priority(self):
+        async def _run():
+            wav_path = TEMP_DIR / "test_rescue_source.wav"
+            wav_path.write_bytes(_make_sine_wav_bytes(duration_sec=10.0))
+            variants = []
+            try:
+                variants = await MediaProcessor.create_acoustic_rescue_variants(wav_path)
+                self.assertGreaterEqual(len(variants), 1)
+                labels = [label for label, _ in variants]
+                for label, path in variants:
+                    self.assertTrue(path.exists(), f"Missing rescue variant {label}: {path}")
+                    self.assertGreater(path.stat().st_size, 44)
+                self.assertTrue(
+                    any("speed_restore" in lbl or "vocal_suppress" in lbl for lbl in labels),
+                    f"Unexpected rescue labels: {labels}",
+                )
+
+                # Primary returns empty; first acoustic rescue variant hits (10s clip skips multi-window slicing).
+                hit_payload = {
+                    "track": {
+                        "title": "Catch Me",
+                        "subtitle": "toephank",
+                        "hub": {"actions": []},
+                        "sections": [],
+                    }
+                }
+                call_counter = {"n": 0}
+
+                async def _mock_recognize(_self, _path, *args, **kwargs):
+                    call_counter["n"] += 1
+                    if call_counter["n"] >= 2:
+                        return hit_payload
+                    return {}
+
+                recognizer = SongRecognizer()
+                with patch("shazamio.Shazam.recognize", new=_mock_recognize):
+                    result = await recognizer.recognize_audio_file(
+                        wav_path,
+                        source_info={
+                            "source_title": "Generic Tutorial | Unused Fallback",
+                            "original_filename": "clip.mp4",
+                        },
+                    )
+
+                self.assertTrue(result["matched"])
+                self.assertEqual(result["match_source"], "acoustic_fingerprint")
+                self.assertEqual(result["match_variant"], labels[0])
+                self.assertEqual(result["song"]["title"], "Catch Me")
+                self.assertEqual(result["song"]["artist"], "toephank")
+                self.assertGreaterEqual(call_counter["n"], 2)
+            finally:
+                for _, path in variants:
+                    MediaProcessor.cleanup_file(path)
+                MediaProcessor.cleanup_file(wav_path)
 
         asyncio.run(_run())
 

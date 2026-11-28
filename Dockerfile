@@ -6,9 +6,10 @@ ENV PYTHONUNBUFFERED=1 \
     DEBIAN_FRONTEND=noninteractive \
     PORT=7860
 
-# Install system dependencies including FFmpeg
+# Install system dependencies including FFmpeg and Tesseract OCR
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    tesseract-ocr \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
