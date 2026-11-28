@@ -1,4 +1,3 @@
-import os
 import re
 import base64
 import json
@@ -13,41 +12,29 @@ app_path = ROOT / "frontend" / "js" / "app.js"
 icon_path = ROOT / "mobile" / "assets" / "icon_192.png"
 output_path = ROOT / "mobile" / "assets" / "bundled_html.js"
 
-with open(index_path, "r", encoding="utf-8") as f:
-    html = f.read()
+html = index_path.read_text(encoding="utf-8")
+css = css_path.read_text(encoding="utf-8")
+vis = vis_path.read_text(encoding="utf-8")
+app_js = app_path.read_text(encoding="utf-8")
 
-with open(css_path, "r", encoding="utf-8") as f:
-    css = f.read()
-
-with open(vis_path, "r", encoding="utf-8") as f:
-    vis = f.read()
-
-with open(app_path, "r", encoding="utf-8") as f:
-    app_js = f.read()
-
-with open(icon_path, "rb") as f:
-    icon_b64 = base64.b64encode(f.read()).decode("utf-8")
+icon_b64 = base64.b64encode(icon_path.read_bytes()).decode("utf-8")
 icon_data_uri = f"data:image/png;base64,{icon_b64}"
 
-# 1. Ensure fetch calls use getApiUrl
-app_js = app_js.replace("fetch('/api/recognize/url'", "fetch(getApiUrl('/api/recognize/url')")
-app_js = app_js.replace("fetch('/api/recognize/file'", "fetch(getApiUrl('/api/recognize/file')")
-app_js = app_js.replace("fetch('/api/recognize/mic'", "fetch(getApiUrl('/api/recognize/mic')")
-
-# 2. Replace icon references with inlined data URI
+# 1. Inline icon data URI so assets resolve cleanly offline inside WebView
 html = html.replace('href="assets/icon.png"', f'href="{icon_data_uri}"')
 html = html.replace('src="assets/icon.png"', f'src="{icon_data_uri}"')
 
-# 3. Surgically remove all 'Download APK', GitHub, and HuggingFace elements from mobile APK
+# 2. Remove web-only APK download, GitHub, and HuggingFace elements from standalone mobile APK
 html = re.sub(r'<div class="hero-apk-badge-wrapper">.*?</div>\s*', '', html, flags=re.DOTALL)
 html = re.sub(r'<a\s+[^>]*id="btnDirectDownloadApk"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
 html = re.sub(r'<a\s+[^>]*href="[^"]*SonicAM[^"]*\.apk"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
 html = re.sub(r'<a\s+[^>]*href="[^"]*\.apk"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
 html = re.sub(r'<a\s+[^>]*href="[^"]*github\.com[^"]*"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
 html = re.sub(r'<a\s+[^>]*href="[^"]*huggingface\.co[^"]*"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
+html = re.sub(r'<a\s+[^>]*href="[^"]*anything-to-audio-am\.vercel\.app[^"]*"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
 html = re.sub(r'<div class="footer-links">.*?</div>\s*', '', html, flags=re.DOTALL)
 
-# Add exclusive Native Mobile App branding in footer
+# 3. Add standalone mobile branding in footer
 mobile_footer = """
 <div class="mobile-app-branding">
   <div class="mobile-app-badge-pill">
@@ -65,10 +52,9 @@ html = html.replace(
     'accept="audio/*,video/*"'
 )
 
-# 5. Inline CSS and mobile-specific app overrides
+# 5. Inline CSS and mobile overrides
 mobile_css = """
 <style>
-/* Completely hide and eliminate all web/repo/APK badges inside the mobile APK */
 #btnDirectDownloadApk,
 .hero-apk-badge-wrapper,
 .hero-apk-badge,
@@ -93,40 +79,18 @@ a[href*="huggingface.co"],
 """
 html = html.replace('<link rel="stylesheet" href="css/styles.css">', f'<style>\n{css}\n</style>\n{mobile_css}')
 
-# 6. Mobile helper definition before app logic - Exclusively routes to 24/7 Vercel Cloud Server
+# 6. Mobile bootstrap script prior to app logic
 helper_script = """
 <script>
 window.SONICAM_IS_MOBILE_APP = true;
-window.SONICAM_BACKEND_URL = 'https://anything-to-audio-am.vercel.app';
-function getApiUrl(endpoint) {
-    var base = window.SONICAM_BACKEND_URL || 'https://anything-to-audio-am.vercel.app';
-    if (base) {
-        return base.replace(/\\/+$/, '') + endpoint;
-    }
-    return endpoint;
+window.SONICAM_BACKEND_URL = window.SONICAM_BACKEND_URL || 'https://anything-to-audio-am.vercel.app';
+if (document.body) {
+  document.body.classList.add('is-mobile-app');
 }
-
-// Ensure body has mobile class and any leftover web/repo/APK elements are purged
-(function() {
-    function purgeWebBadges() {
-        if (document.body) document.body.classList.add('is-mobile-app');
-        var bad = document.querySelectorAll('#btnDirectDownloadApk, .hero-apk-badge-wrapper, .hero-apk-badge, a[href*="SonicAM"], a[href*=".apk"], a[href*="github.com"], a[href*="huggingface.co"], .footer-links, .dev-link');
-        bad.forEach(function(el) {
-            if (el && el.parentNode) el.parentNode.removeChild(el);
-        });
-    }
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', purgeWebBadges);
-    } else {
-        purgeWebBadges();
-    }
-    setTimeout(purgeWebBadges, 100);
-    setTimeout(purgeWebBadges, 400);
-})();
 </script>
 """
 
-# 7. Inline JS
+# 7. Inline JS cleanly
 html = html.replace('<script src="js/visualizer.js"></script>', '')
 html = html.replace(
     '<script src="js/app.js"></script>',
@@ -135,9 +99,7 @@ html = html.replace(
 
 # 8. Export as JS module
 js_module = f"export const BUNDLED_HTML = {json.dumps(html)};\n"
-
 output_path.parent.mkdir(parents=True, exist_ok=True)
-with open(output_path, "w", encoding="utf-8") as f:
-    f.write(js_module)
+output_path.write_text(js_module, encoding="utf-8")
 
 print(f"Bundle successfully created: {output_path} ({len(js_module)} bytes)")

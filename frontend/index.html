@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SonicAM — Advanced Song & Audio Recognition Engine</title>
   <meta name="description" content="Instantly identify song titles, artists, albums, lyrics, and streaming links from YouTube, TikTok, Instagram, video files, audio tracks, or live microphone.">
-  
+
   <!-- Modern Typography from Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-  
+
   <!-- Application Styles -->
   <link rel="stylesheet" href="css/styles.css">
   <link rel="icon" type="image/png" href="assets/icon.png">
@@ -27,10 +27,11 @@
     <div class="header-container">
       <div class="brand-group">
         <div class="brand-icon">
-          <img src="assets/icon.png" alt="SonicAM Snowflake" class="brand-logo-img">
+          <img src="assets/icon.png" alt="SonicAM Logo" class="brand-logo-img">
         </div>
         <div class="brand-text">
           <span class="brand-title">SONIC<span class="brand-accent">AM</span></span>
+          <span class="brand-tag">ACOUSTIC ENGINE</span>
         </div>
       </div>
 
@@ -45,15 +46,16 @@
           <span class="apk-btn-compact">Get APK</span>
         </a>
 
-        <div class="system-badge" id="systemBadge">
+        <div class="system-badge is-checking" id="systemBadge" title="Active recognition backend connection">
           <span class="status-dot"></span>
-          <span id="statusText">System Ready</span>
+          <span id="statusText">Connecting...</span>
         </div>
+
         <button class="btn-icon" id="btnOpenHistory" title="Recent Identifications" aria-label="Open History">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/>
           </svg>
-          <span class="history-badge" id="historyCounter">0</span>
+          <span class="history-badge hidden" id="historyCounter">0</span>
         </button>
       </div>
     </div>
@@ -64,17 +66,17 @@
     <!-- Hero Section -->
     <section class="hero-section">
       <h1 class="hero-title">
-        Detect Any Song From <span class="gradient-text">Links, Videos & Audio</span>
+        Detect Any Song From <span class="gradient-text">Links, Videos &amp; Audio</span>
       </h1>
       <p class="hero-description">
-        Paste a YouTube, TikTok, or Reels link, drop any video or audio file, or capture live ambient audio from your microphone to instantly extract and identify the exact track name, artist, album art, lyrics, and streaming links.
+        Paste a social video link or track title, drop any media file, or capture live ambient audio to instantly identify the song, artist, album art, lyrics, and streaming links.
       </p>
 
       <!-- Direct APK Download Badge -->
       <div class="hero-apk-badge-wrapper">
         <a href="https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk" class="hero-apk-badge" target="_blank" rel="noopener noreferrer" title="Direct Download SonicAM v1.2.5 Universal Android APK">
           <span class="badge-icon">📲</span>
-          <span class="badge-text"><strong>Download SonicAM APK</strong> — 100% Free for All Android Phones & Tablets</span>
+          <span class="badge-text"><strong>Download SonicAM APK</strong> — 100% Free for All Android Phones &amp; Tablets</span>
           <span class="badge-arrow">→</span>
         </a>
       </div>
@@ -83,6 +85,7 @@
       <div class="visualizer-wrapper">
         <canvas id="visualizerCanvas" width="900" height="110"></canvas>
         <div class="visualizer-info">
+          <span class="visualizer-brand-dot"></span>
           <span id="visualizerStatus">IDLE SPECTRUM</span>
         </div>
       </div>
@@ -97,7 +100,7 @@
             <path d="M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71"/>
             <path d="M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71"/>
           </svg>
-          <span class="tab-label-full">Web Link / Social</span>
+          <span class="tab-label-full">Web Link / Search</span>
           <span class="tab-label-short">Link</span>
         </button>
 
@@ -132,11 +135,11 @@
                   <path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/>
                 </svg>
               </div>
-              <input 
-                type="text" 
-                id="urlInput" 
-                class="text-input" 
-                placeholder="Paste YouTube, Shorts, TikTok, SoundCloud, or direct video/audio URL..." 
+              <input
+                type="text"
+                id="urlInput"
+                class="text-input"
+                placeholder="Paste any website, YouTube, Spotify, TikTok, SoundCloud URL, or type a song name..."
                 required
                 autocomplete="off"
               >
@@ -151,112 +154,16 @@
                   <rect x="8" y="2" width="8" height="4" rx="1" ry="1"/>
                   <path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/>
                 </svg>
-                <span>Paste & Detect</span>
+                <span>Paste &amp; Detect</span>
               </button>
             </div>
 
-            <!-- Live Real-Time Platform Detection Badge -->
-            <div class="platform-detected-pill hidden" id="platformDetectedPill">
-              <span class="detected-dot"></span>
-              <span class="detected-label" id="detectedPlatformName">Detected: Platform</span>
-              <span class="detected-status">Supported ✓</span>
-            </div>
-
-            <!-- Universal Platform Explorer Hub (60+ Networks) -->
-            <div class="platform-hub-card" id="platformHubCard">
-              <div class="platform-hub-header">
-                <div class="platform-hub-title-group">
-                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>
-                  <span class="platform-hub-title">Supported Networks & Media Sources</span>
-                </div>
-                <span class="platform-hub-count">60+ Global Platforms</span>
-              </div>
-
-              <!-- Category Filter Tabs -->
-              <div class="platform-filter-tabs" role="tablist">
-                <button type="button" class="plat-tab active" data-cat="all">All (60+)</button>
-                <button type="button" class="plat-tab" data-cat="social">Global Social</button>
-                <button type="button" class="plat-tab" data-cat="video">Video & Streams</button>
-                <button type="button" class="plat-tab" data-cat="chat">Chat & Messaging</button>
-                <button type="button" class="plat-tab" data-cat="forums">Forums & Knowledge</button>
-                <button type="button" class="plat-tab" data-cat="fediverse">Decentralized</button>
-                <button type="button" class="plat-tab" data-cat="regional">Regional Networks</button>
-                <button type="button" class="plat-tab" data-cat="niche">Niche & Audio</button>
-              </div>
-
-              <!-- Interactive Chips Grid -->
-              <div class="platform-chips-grid" id="platformChipsGrid">
-                <!-- Global Social -->
-                <span class="plat-chip highlight" data-cat="social" data-domain="facebook.com" title="Facebook Watch & Posts"><span class="plat-icon">📘</span>Facebook</span>
-                <span class="plat-chip highlight" data-cat="social" data-domain="instagram.com" title="Instagram Reels, Posts & Stories"><span class="plat-icon">📸</span>Instagram</span>
-                <span class="plat-chip highlight" data-cat="social" data-domain="x.com" title="X / Twitter Video & Spaces"><span class="plat-icon">𝕏</span>X (Twitter)</span>
-                <span class="plat-chip" data-cat="social" data-domain="threads.net" title="Threads Video & Audio"><span class="plat-icon">🧵</span>Threads</span>
-                <span class="plat-chip" data-cat="social" data-domain="snapchat.com" title="Snapchat Stories & Spotlights"><span class="plat-icon">👻</span>Snapchat</span>
-                <span class="plat-chip" data-cat="social" data-domain="linkedin.com" title="LinkedIn Video Posts"><span class="plat-icon">💼</span>LinkedIn</span>
-                <span class="plat-chip" data-cat="social" data-domain="pinterest.com" title="Pinterest Video Pins"><span class="plat-icon">📌</span>Pinterest</span>
-                <span class="plat-chip" data-cat="social" data-domain="tumblr.com" title="Tumblr Audio & Video"><span class="plat-icon">📜</span>Tumblr</span>
-
-                <!-- Video & Live Streaming -->
-                <span class="plat-chip highlight" data-cat="video" data-domain="youtube.com" title="YouTube & Shorts"><span class="plat-icon">▶️</span>YouTube & Shorts</span>
-                <span class="plat-chip highlight" data-cat="video" data-domain="tiktok.com" title="TikTok Videos & Sounds"><span class="plat-icon">🎵</span>TikTok</span>
-                <span class="plat-chip" data-cat="video" data-domain="twitch.tv" title="Twitch Streams & Clips"><span class="plat-icon">👾</span>Twitch</span>
-                <span class="plat-chip" data-cat="video" data-domain="vimeo.com" title="Vimeo Videos"><span class="plat-icon">🎬</span>Vimeo</span>
-                <span class="plat-chip" data-cat="video" data-domain="rumble.com" title="Rumble Video Clips"><span class="plat-icon">🥊</span>Rumble</span>
-                <span class="plat-chip" data-cat="video" data-domain="kick.com" title="Kick Live Streams"><span class="plat-icon">🟩</span>Kick</span>
-                <span class="plat-chip" data-cat="video" data-domain="dailymotion.com" title="Dailymotion Videos"><span class="plat-icon">📺</span>Dailymotion</span>
-                <span class="plat-chip" data-cat="video" data-domain="bilibili.com" title="Bilibili Videos & BGM"><span class="plat-icon">📺</span>Bilibili</span>
-                <span class="plat-chip" data-cat="video" data-domain="kuaishou.com" title="Kuaishou Video Clips"><span class="plat-icon">⚡</span>Kuaishou</span>
-
-                <!-- Messaging & Community Chat -->
-                <span class="plat-chip" data-cat="chat" data-domain="whatsapp.com" title="WhatsApp Audio & Video Links"><span class="plat-icon">💬</span>WhatsApp</span>
-                <span class="plat-chip highlight" data-cat="chat" data-domain="t.me" title="Telegram Audio & Video Clips"><span class="plat-icon">✈️</span>Telegram</span>
-                <span class="plat-chip highlight" data-cat="chat" data-domain="discord.com" title="Discord Media & CDN Attachments"><span class="plat-icon">🎮</span>Discord</span>
-                <span class="plat-chip" data-cat="chat" data-domain="messenger.com" title="Facebook Messenger"><span class="plat-icon">⚡</span>Messenger</span>
-                <span class="plat-chip" data-cat="chat" data-domain="signal.org" title="Signal Media Messages"><span class="plat-icon">🔒</span>Signal</span>
-                <span class="plat-chip" data-cat="chat" data-domain="wechat.com" title="WeChat Channels & Audio"><span class="plat-icon">🟢</span>WeChat</span>
-                <span class="plat-chip" data-cat="chat" data-domain="line.me" title="LINE VOOM & Media"><span class="plat-icon">💚</span>LINE</span>
-                <span class="plat-chip" data-cat="chat" data-domain="viber.com" title="Viber Channels"><span class="plat-icon">💜</span>Viber</span>
-                <span class="plat-chip" data-cat="chat" data-domain="qq.com" title="QQ Audio & Music"><span class="plat-icon">🐧</span>QQ</span>
-                <span class="plat-chip" data-cat="chat" data-domain="slack.com" title="Slack Audio & Video Files"><span class="plat-icon">🟪</span>Slack</span>
-
-                <!-- Discussion Forums & Knowledge Sharing -->
-                <span class="plat-chip highlight" data-cat="forums" data-domain="reddit.com" title="Reddit & v.redd.it Videos"><span class="plat-icon">🤖</span>Reddit</span>
-                <span class="plat-chip" data-cat="forums" data-domain="quora.com" title="Quora Video Answers"><span class="plat-icon">🔴</span>Quora</span>
-                <span class="plat-chip" data-cat="forums" data-domain="medium.com" title="Medium Embedded Media"><span class="plat-icon">✍️</span>Medium</span>
-                <span class="plat-chip" data-cat="forums" data-domain="stackoverflow.com" title="Stack Overflow Media"><span class="plat-icon">🥞</span>Stack Overflow</span>
-                <span class="plat-chip" data-cat="forums" data-domain="substack.com" title="Substack Podcasts & Video"><span class="plat-icon">📑</span>Substack</span>
-                <span class="plat-chip" data-cat="forums" data-domain="news.ycombinator.com" title="Hacker News"><span class="plat-icon">🟧</span>Hacker News</span>
-
-                <!-- Decentralized & Open-Source (Fediverse / AT Protocol) -->
-                <span class="plat-chip highlight" data-cat="fediverse" data-domain="bsky.app" title="Bluesky Video Posts"><span class="plat-icon">🦋</span>Bluesky</span>
-                <span class="plat-chip highlight" data-cat="fediverse" data-domain="mastodon.social" title="Mastodon Fediverse Media"><span class="plat-icon">🐘</span>Mastodon</span>
-                <span class="plat-chip" data-cat="fediverse" data-domain="lemmy.world" title="Lemmy Community Video"><span class="plat-icon">🌐</span>Lemmy</span>
-                <span class="plat-chip" data-cat="fediverse" data-domain="pixelfed.social" title="Pixelfed Media Posts"><span class="plat-icon">📷</span>Pixelfed</span>
-                <span class="plat-chip" data-cat="fediverse" data-domain="primal.net" title="Nostr Protocol Notes"><span class="plat-icon">🟣</span>Nostr</span>
-
-                <!-- Regional & Cultural Networks -->
-                <span class="plat-chip" data-cat="regional" data-domain="weibo.com" title="Sina Weibo (China)"><span class="plat-icon">👁️</span>Sina Weibo</span>
-                <span class="plat-chip highlight" data-cat="regional" data-domain="xiaohongshu.com" title="Xiaohongshu / RedNote"><span class="plat-icon">📕</span>Xiaohongshu (RedNote)</span>
-                <span class="plat-chip highlight" data-cat="regional" data-domain="douyin.com" title="Douyin (China)"><span class="plat-icon">🎵</span>Douyin</span>
-                <span class="plat-chip" data-cat="regional" data-domain="vk.com" title="VK / VKontakte (Russia & CIS)"><span class="plat-icon">🔵</span>VKontakte</span>
-                <span class="plat-chip" data-cat="regional" data-domain="ok.ru" title="Odnoklassniki (OK.ru)"><span class="plat-icon">🟠</span>OK.ru</span>
-                <span class="plat-chip" data-cat="regional" data-domain="sharechat.com" title="ShareChat (India)"><span class="plat-icon">🇮🇳</span>ShareChat</span>
-                <span class="plat-chip" data-cat="regional" data-domain="mojapp.in" title="Moj (India)"><span class="plat-icon">✨</span>Moj</span>
-                <span class="plat-chip" data-cat="regional" data-domain="myjosh.in" title="Josh (India)"><span class="plat-icon">🔥</span>Josh</span>
-                <span class="plat-chip" data-cat="regional" data-domain="mixi.jp" title="Mixi (Japan)"><span class="plat-icon">🇯🇵</span>Mixi</span>
-                <span class="plat-chip" data-cat="regional" data-domain="kakao.com" title="KakaoTalk / KakaoStory (Korea)"><span class="plat-icon">🟡</span>KakaoTalk</span>
-
-                <!-- Niche & Interest-Based -->
-                <span class="plat-chip highlight" data-cat="niche" data-domain="soundcloud.com" title="SoundCloud Tracks & Sets"><span class="plat-icon">☁️</span>SoundCloud</span>
-                <span class="plat-chip" data-cat="niche" data-domain="github.com" title="GitHub Code, Releases & Assets"><span class="plat-icon">🐙</span>GitHub</span>
-                <span class="plat-chip" data-cat="niche" data-domain="goodreads.com" title="Goodreads"><span class="plat-icon">📚</span>Goodreads</span>
-                <span class="plat-chip" data-cat="niche" data-domain="letterboxd.com" title="Letterboxd"><span class="plat-icon">🎞️</span>Letterboxd</span>
-                <span class="plat-chip" data-cat="niche" data-domain="strava.com" title="Strava"><span class="plat-icon">🏃</span>Strava</span>
-                <span class="plat-chip" data-cat="niche" data-domain="bereal.com" title="BeReal"><span class="plat-icon">⏱️</span>BeReal</span>
-                <span class="plat-chip" data-cat="niche" data-domain="untappd.com" title="Untappd"><span class="plat-icon">🍺</span>Untappd</span>
-                <span class="plat-chip" data-cat="niche" data-domain="artstation.com" title="ArtStation"><span class="plat-icon">🎨</span>ArtStation</span>
-                <span class="plat-chip" data-cat="niche" data-domain="deviantart.com" title="DeviantArt"><span class="plat-icon">🖌️</span>DeviantArt</span>
-                <span class="plat-chip highlight" data-cat="niche" data-domain="direct" title="Direct MP4, WEBM, MOV, MP3, WAV Streams"><span class="plat-icon">📼</span>Direct MP4/WEBM/MP3</span>
+            <!-- Live Real-Time Platform / Query Mode Detection Badge -->
+            <div class="platform-status-row">
+              <div class="platform-detected-pill hidden" id="platformDetectedPill">
+                <span class="detected-dot"></span>
+                <span class="detected-label" id="detectedPlatformName">Detected: Platform</span>
+                <span class="detected-status" id="detectedPlatformStatus">Supported ✓</span>
               </div>
             </div>
 
@@ -275,6 +182,118 @@
                 <polyline points="12 5 19 12 12 19"/>
               </svg>
             </button>
+
+            <!-- Collapsible Universal Platform Explorer Hub (60+ Networks) -->
+            <div class="platform-hub-card" id="platformHubCard">
+              <button type="button" class="platform-hub-toggle" id="btnTogglePlatforms" aria-expanded="false">
+                <div class="platform-hub-title-group">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>
+                  <span class="platform-hub-title">Supported Networks &amp; Media Sources</span>
+                </div>
+                <div class="platform-hub-right">
+                  <span class="platform-hub-count">60+ Global Platforms</span>
+                  <svg class="platform-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="6 9 12 15 18 9"/>
+                  </svg>
+                </div>
+              </button>
+
+              <div class="platform-hub-body hidden" id="platformHubBody">
+                <!-- Category Filter Tabs -->
+                <div class="platform-filter-tabs" role="tablist">
+                  <button type="button" class="plat-tab active" data-cat="all">All (60+)</button>
+                  <button type="button" class="plat-tab" data-cat="social">Global Social</button>
+                  <button type="button" class="plat-tab" data-cat="video">Video &amp; Streams</button>
+                  <button type="button" class="plat-tab" data-cat="chat">Chat &amp; Messaging</button>
+                  <button type="button" class="plat-tab" data-cat="forums">Forums &amp; Knowledge</button>
+                  <button type="button" class="plat-tab" data-cat="fediverse">Decentralized</button>
+                  <button type="button" class="plat-tab" data-cat="regional">Regional Networks</button>
+                  <button type="button" class="plat-tab" data-cat="niche">Niche &amp; Audio</button>
+                </div>
+
+                <!-- Interactive Chips Grid -->
+                <div class="platform-chips-grid" id="platformChipsGrid">
+                  <!-- Global Social -->
+                  <span class="plat-chip highlight" data-cat="social" data-domain="facebook.com" title="Facebook Watch & Posts"><span class="plat-icon">📘</span>Facebook</span>
+                  <span class="plat-chip highlight" data-cat="social" data-domain="instagram.com" title="Instagram Reels, Posts & Stories"><span class="plat-icon">📸</span>Instagram</span>
+                  <span class="plat-chip highlight" data-cat="social" data-domain="x.com" title="X / Twitter Video & Spaces"><span class="plat-icon">𝕏</span>X (Twitter)</span>
+                  <span class="plat-chip" data-cat="social" data-domain="threads.net" title="Threads Video & Audio"><span class="plat-icon">🧵</span>Threads</span>
+                  <span class="plat-chip" data-cat="social" data-domain="snapchat.com" title="Snapchat Stories & Spotlights"><span class="plat-icon">👻</span>Snapchat</span>
+                  <span class="plat-chip" data-cat="social" data-domain="linkedin.com" title="LinkedIn Video Posts"><span class="plat-icon">💼</span>LinkedIn</span>
+                  <span class="plat-chip" data-cat="social" data-domain="pinterest.com" title="Pinterest Video Pins"><span class="plat-icon">📌</span>Pinterest</span>
+                  <span class="plat-chip" data-cat="social" data-domain="tumblr.com" title="Tumblr Audio & Video"><span class="plat-icon">📜</span>Tumblr</span>
+
+                  <!-- Video & Live Streaming -->
+                  <span class="plat-chip highlight" data-cat="video" data-domain="youtube.com" title="YouTube & Shorts"><span class="plat-icon">▶️</span>YouTube &amp; Shorts</span>
+                  <span class="plat-chip highlight" data-cat="video" data-domain="tiktok.com" title="TikTok Videos & Sounds"><span class="plat-icon">🎵</span>TikTok</span>
+                  <span class="plat-chip" data-cat="video" data-domain="twitch.tv" title="Twitch Streams & Clips"><span class="plat-icon">👾</span>Twitch</span>
+                  <span class="plat-chip" data-cat="video" data-domain="vimeo.com" title="Vimeo Videos"><span class="plat-icon">🎬</span>Vimeo</span>
+                  <span class="plat-chip" data-cat="video" data-domain="rumble.com" title="Rumble Video Clips"><span class="plat-icon">🥊</span>Rumble</span>
+                  <span class="plat-chip" data-cat="video" data-domain="kick.com" title="Kick Live Streams"><span class="plat-icon">🟩</span>Kick</span>
+                  <span class="plat-chip" data-cat="video" data-domain="dailymotion.com" title="Dailymotion Videos"><span class="plat-icon">📺</span>Dailymotion</span>
+                  <span class="plat-chip" data-cat="video" data-domain="bilibili.com" title="Bilibili Videos & BGM"><span class="plat-icon">📺</span>Bilibili</span>
+                  <span class="plat-chip" data-cat="video" data-domain="kuaishou.com" title="Kuaishou Video Clips"><span class="plat-icon">⚡</span>Kuaishou</span>
+
+                  <!-- Messaging & Community Chat -->
+                  <span class="plat-chip" data-cat="chat" data-domain="whatsapp.com" title="WhatsApp Audio & Video Links"><span class="plat-icon">💬</span>WhatsApp</span>
+                  <span class="plat-chip highlight" data-cat="chat" data-domain="t.me" title="Telegram Audio & Video Clips"><span class="plat-icon">✈️</span>Telegram</span>
+                  <span class="plat-chip highlight" data-cat="chat" data-domain="discord.com" title="Discord Media & CDN Attachments"><span class="plat-icon">🎮</span>Discord</span>
+                  <span class="plat-chip" data-cat="chat" data-domain="messenger.com" title="Facebook Messenger"><span class="plat-icon">⚡</span>Messenger</span>
+                  <span class="plat-chip" data-cat="chat" data-domain="signal.org" title="Signal Media Messages"><span class="plat-icon">🔒</span>Signal</span>
+                  <span class="plat-chip" data-cat="chat" data-domain="wechat.com" title="WeChat Channels & Audio"><span class="plat-icon">🟢</span>WeChat</span>
+                  <span class="plat-chip" data-cat="chat" data-domain="line.me" title="LINE VOOM & Media"><span class="plat-icon">💚</span>LINE</span>
+                  <span class="plat-chip" data-cat="chat" data-domain="viber.com" title="Viber Channels"><span class="plat-icon">💜</span>Viber</span>
+                  <span class="plat-chip" data-cat="chat" data-domain="qq.com" title="QQ Audio & Music"><span class="plat-icon">🐧</span>QQ</span>
+                  <span class="plat-chip" data-cat="chat" data-domain="slack.com" title="Slack Audio & Video Files"><span class="plat-icon">🟪</span>Slack</span>
+
+                  <!-- Discussion Forums & Knowledge Sharing -->
+                  <span class="plat-chip highlight" data-cat="forums" data-domain="reddit.com" title="Reddit & v.redd.it Videos"><span class="plat-icon">🤖</span>Reddit</span>
+                  <span class="plat-chip" data-cat="forums" data-domain="quora.com" title="Quora Video Answers"><span class="plat-icon">🔴</span>Quora</span>
+                  <span class="plat-chip" data-cat="forums" data-domain="medium.com" title="Medium Embedded Media"><span class="plat-icon">✍️</span>Medium</span>
+                  <span class="plat-chip" data-cat="forums" data-domain="stackoverflow.com" title="Stack Overflow Media"><span class="plat-icon">🥞</span>Stack Overflow</span>
+                  <span class="plat-chip" data-cat="forums" data-domain="substack.com" title="Substack Podcasts & Video"><span class="plat-icon">📑</span>Substack</span>
+                  <span class="plat-chip" data-cat="forums" data-domain="news.ycombinator.com" title="Hacker News"><span class="plat-icon">🟧</span>Hacker News</span>
+
+                  <!-- Decentralized & Open-Source -->
+                  <span class="plat-chip highlight" data-cat="fediverse" data-domain="bsky.app" title="Bluesky Video Posts"><span class="plat-icon">🦋</span>Bluesky</span>
+                  <span class="plat-chip highlight" data-cat="fediverse" data-domain="mastodon.social" title="Mastodon Fediverse Media"><span class="plat-icon">🐘</span>Mastodon</span>
+                  <span class="plat-chip" data-cat="fediverse" data-domain="lemmy.world" title="Lemmy Community Video"><span class="plat-icon">🌐</span>Lemmy</span>
+                  <span class="plat-chip" data-cat="fediverse" data-domain="pixelfed.social" title="Pixelfed Media Posts"><span class="plat-icon">📷</span>Pixelfed</span>
+                  <span class="plat-chip" data-cat="fediverse" data-domain="primal.net" title="Nostr Protocol Notes"><span class="plat-icon">🟣</span>Nostr</span>
+
+                  <!-- Regional & Cultural Networks -->
+                  <span class="plat-chip" data-cat="regional" data-domain="weibo.com" title="Sina Weibo (China)"><span class="plat-icon">👁️</span>Sina Weibo</span>
+                  <span class="plat-chip highlight" data-cat="regional" data-domain="xiaohongshu.com" title="Xiaohongshu / RedNote"><span class="plat-icon">📕</span>Xiaohongshu (RedNote)</span>
+                  <span class="plat-chip highlight" data-cat="regional" data-domain="douyin.com" title="Douyin (China)"><span class="plat-icon">🎵</span>Douyin</span>
+                  <span class="plat-chip" data-cat="regional" data-domain="vk.com" title="VK / VKontakte (Russia & CIS)"><span class="plat-icon">🔵</span>VKontakte</span>
+                  <span class="plat-chip" data-cat="regional" data-domain="ok.ru" title="Odnoklassniki (OK.ru)"><span class="plat-icon">🟠</span>OK.ru</span>
+                  <span class="plat-chip" data-cat="regional" data-domain="sharechat.com" title="ShareChat (India)"><span class="plat-icon">🇮🇳</span>ShareChat</span>
+                  <span class="plat-chip" data-cat="regional" data-domain="mojapp.in" title="Moj (India)"><span class="plat-icon">✨</span>Moj</span>
+                  <span class="plat-chip" data-cat="regional" data-domain="myjosh.in" title="Josh (India)"><span class="plat-icon">🔥</span>Josh</span>
+                  <span class="plat-chip" data-cat="regional" data-domain="mixi.jp" title="Mixi (Japan)"><span class="plat-icon">🇯🇵</span>Mixi</span>
+                  <span class="plat-chip" data-cat="regional" data-domain="kakao.com" title="KakaoTalk / KakaoStory (Korea)"><span class="plat-icon">🟡</span>KakaoTalk</span>
+
+                  <!-- Niche & Audio -->
+                  <span class="plat-chip highlight" data-cat="niche" data-domain="soundcloud.com" title="SoundCloud Tracks & Sets"><span class="plat-icon">☁️</span>SoundCloud</span>
+                  <span class="plat-chip highlight" data-cat="niche" data-domain="open.spotify.com" title="Spotify Track & Album Links"><span class="plat-icon">🟢</span>Spotify</span>
+                  <span class="plat-chip highlight" data-cat="niche" data-domain="music.apple.com" title="Apple Music Links"><span class="plat-icon">🍎</span>Apple Music</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="deezer.com" title="Deezer Tracks"><span class="plat-icon">🎧</span>Deezer</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="bandcamp.com" title="Bandcamp Tracks & Albums"><span class="plat-icon">💿</span>Bandcamp</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="mixcloud.com" title="Mixcloud DJ Mixes"><span class="plat-icon">🎚️</span>Mixcloud</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="shazam.com" title="Shazam Track Pages"><span class="plat-icon">🔵</span>Shazam</span>
+                  <span class="plat-chip highlight" data-cat="niche" data-domain="web" title="Any Website with HTML5 Video, Audio, JSON-LD, or Embedded Players"><span class="plat-icon">🌐</span>Any Website (HTML5 / Embeds)</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="github.com" title="GitHub Code, Releases & Assets"><span class="plat-icon">🐙</span>GitHub</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="goodreads.com" title="Goodreads"><span class="plat-icon">📚</span>Goodreads</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="letterboxd.com" title="Letterboxd"><span class="plat-icon">🎞️</span>Letterboxd</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="strava.com" title="Strava"><span class="plat-icon">🏃</span>Strava</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="bereal.com" title="BeReal"><span class="plat-icon">⏱️</span>BeReal</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="untappd.com" title="Untappd"><span class="plat-icon">🍺</span>Untappd</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="artstation.com" title="ArtStation"><span class="plat-icon">🎨</span>ArtStation</span>
+                  <span class="plat-chip" data-cat="niche" data-domain="deviantart.com" title="DeviantArt"><span class="plat-icon">🖌️</span>DeviantArt</span>
+                  <span class="plat-chip highlight" data-cat="niche" data-domain="direct" title="Direct MP4, WEBM, MOV, MP3, WAV Streams"><span class="plat-icon">📼</span>Direct MP4/WEBM/MP3</span>
+                </div>
+              </div>
+            </div>
           </form>
         </div>
 
@@ -282,14 +301,14 @@
         <div class="tab-pane" id="tabFile" role="tabpanel">
           <div class="dropzone" id="dropzone">
             <input type="file" id="fileInput" class="file-input-hidden" accept="video/*,audio/*,.mp4,.mkv,.mov,.avi,.webm,.mp3,.wav,.m4a,.flac,.ogg,.aac">
-            
+
             <div class="dropzone-content" id="dropzonePrompt">
               <div class="dropzone-icon">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                   <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
                 </svg>
               </div>
-              <h3 class="dropzone-title">Drag & drop your media file here</h3>
+              <h3 class="dropzone-title">Drag &amp; drop your media file here</h3>
               <p class="dropzone-subtitle">Supports any video container (MP4, MKV, MOV, WEBM) or audio format (MP3, WAV, FLAC, M4A, OGG) up to 100MB</p>
               <button type="button" class="btn-secondary" id="btnBrowseFile">
                 Browse Local Files
@@ -313,7 +332,7 @@
           </div>
 
           <button type="button" class="btn-primary hidden" id="btnDetectFile">
-            <span class="btn-text">Extract Audio & Detect Song</span>
+            <span class="btn-text">Extract Audio &amp; Detect Song</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="5" y1="12" x2="19" y2="12"/>
               <polyline points="12 5 19 12 12 19"/>
@@ -328,7 +347,7 @@
               <div class="radar-wave wave-1"></div>
               <div class="radar-wave wave-2"></div>
               <div class="radar-wave wave-3"></div>
-              
+
               <button type="button" class="mic-action-btn" id="btnRecordMic" aria-label="Start Ambient Listening">
                 <div class="mic-inner-icon">
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -354,7 +373,11 @@
           <div class="spinner-ring"></div>
           <h3 class="pipeline-title" id="pipelineHeading">Processing Audio Stream...</h3>
         </div>
-        <span class="pipeline-time" id="pipelineElapsed">0.0s</span>
+        <div class="pipeline-meta-right">
+          <span class="pipeline-engine-pill" id="pipelineEngineTag">Engine</span>
+          <span class="pipeline-time" id="pipelineElapsed">0.0s</span>
+          <button type="button" class="btn-cancel-pipeline" id="btnCancelPipeline" title="Cancel current detection">Cancel</button>
+        </div>
       </div>
 
       <div class="pipeline-steps">
@@ -370,7 +393,7 @@
           <div class="step-badge">2</div>
           <div class="step-details">
             <div class="step-name">FFmpeg Normalization</div>
-            <div class="step-sub">Demuxing & converting to 44.1kHz PCM audio</div>
+            <div class="step-sub">Demuxing &amp; converting to 44.1kHz PCM audio</div>
           </div>
         </div>
 
@@ -378,7 +401,7 @@
           <div class="step-badge">3</div>
           <div class="step-details">
             <div class="step-name">Acoustic Fingerprinting</div>
-            <div class="step-sub">Computing Shazam Landmark spectral peaks</div>
+            <div class="step-sub">Multi-window Shazam spectral landmark scan</div>
           </div>
         </div>
 
@@ -386,7 +409,7 @@
           <div class="step-badge">4</div>
           <div class="step-details">
             <div class="step-name">Catalog Resolution</div>
-            <div class="step-sub">Fetching artist, album art, lyrics & links</div>
+            <div class="step-sub">Fetching artist, album art, lyrics &amp; links</div>
           </div>
         </div>
       </div>
@@ -415,7 +438,8 @@
           <div class="song-info-container">
             <div class="song-status-tag">
               <span class="match-indicator"></span>
-              <span>CONFIRMED MATCH</span>
+              <span id="matchStatusText">CONFIRMED MATCH</span>
+              <span class="match-source-pill hidden" id="matchSourceBadge">ACOUSTIC</span>
               <span class="match-time-tag" id="matchOffsetTag"></span>
             </div>
 
@@ -451,7 +475,7 @@
             <!-- Integrated HTML5 Audio Preview Player -->
             <div class="preview-player-box" id="previewPlayerBox">
               <audio id="audioPreviewElement" preload="none"></audio>
-              
+
               <div class="player-controls">
                 <button type="button" class="player-play-btn" id="btnPlayPreview" title="Play Audio Preview">
                   <svg class="play-icon" viewBox="0 0 24 24" fill="currentColor">
@@ -585,17 +609,20 @@
           We analyzed the acoustic landmarks of this audio, but it didn't match any commercial music release in the global database.
         </p>
 
-        <!-- Fallback Video Info if Available -->
+        <!-- Embedded Metadata Hint (Safe Optional Catalog Lookup) -->
         <div class="fallback-box hidden" id="fallbackBox">
-          <h4 class="fallback-heading">Source Metadata Hint:</h4>
+          <h4 class="fallback-heading">Embedded File Tag Hint</h4>
           <div class="fallback-item">
             <span class="fallback-label">Title:</span>
             <span class="fallback-val" id="fallbackTitle"></span>
           </div>
           <div class="fallback-item">
-            <span class="fallback-label">Author:</span>
+            <span class="fallback-label">Artist:</span>
             <span class="fallback-val" id="fallbackArtist"></span>
           </div>
+          <button type="button" class="btn-subtle fallback-search-btn" id="btnSearchFallbackHint">
+            Search Catalog for This Tag
+          </button>
         </div>
 
         <div class="notfound-tips">
@@ -623,7 +650,7 @@
   </main>
 
   <!-- History Modal / Drawer -->
-  <aside class="history-drawer hidden" id="historyDrawer">
+  <aside class="history-drawer hidden" id="historyDrawer" aria-label="Detection History">
     <div class="drawer-header">
       <div class="drawer-title-group">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -637,6 +664,10 @@
           <line x1="6" y1="6" x2="18" y2="18"/>
         </svg>
       </button>
+    </div>
+
+    <div class="drawer-search-bar hidden" id="historySearchWrap">
+      <input type="search" id="historySearchInput" class="history-search-input" placeholder="Filter saved songs or artists..." autocomplete="off">
     </div>
 
     <div class="drawer-body" id="historyList">
@@ -653,7 +684,7 @@
         <span>Export Tracklist</span>
       </button>
       <button type="button" class="btn-subtle" id="btnClearHistory">
-        Clear All History
+        Clear All
       </button>
     </div>
   </aside>
@@ -666,9 +697,17 @@
   <!-- Footer -->
   <footer class="app-footer">
     <div class="footer-links">
+      <a href="https://anything-to-audio-am.vercel.app/" target="_blank" rel="noopener noreferrer" class="footer-link dev-link dev-link-web" title="Open SonicAM Live Cloud Website">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>
+        <span>Live Website</span>
+      </a>
       <a href="https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk" class="footer-link dev-link dev-link-apk" title="Direct Download SonicAM v1.2.5 Universal Android APK">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span>Download APK v1.2.5</span>
+      </a>
+      <a href="https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/issues" target="_blank" rel="noopener noreferrer" class="footer-link dev-link dev-link-support" title="Support, Bug Reports & Feature Requests">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>Support</span>
       </a>
       <a href="https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio" target="_blank" rel="noopener noreferrer" class="footer-link dev-link dev-link-github" title="View Source on GitHub">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z"/></svg>
@@ -679,7 +718,7 @@
         <span>Hugging Face Space</span>
       </a>
     </div>
-    <p>SonicAM © 2026 • Real-Time Acoustic Fingerprinting & Audio Demuxing Engine</p>
+    <p>SonicAM © 2026 • Real-Time Acoustic Fingerprinting &amp; Audio Demuxing Engine</p>
   </footer>
 
   <!-- Scripts -->
