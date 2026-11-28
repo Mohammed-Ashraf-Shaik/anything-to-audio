@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 from backend.config import FFMPEG_PATH, TEMP_DIR
 from backend.media_processor import MediaProcessor, _split_ranked_title_segments
-from backend.recognizer import SongRecognizer, GENERIC_FILENAME_RE
+from backend.recognizer import SongRecognizer, GENERIC_FILENAME_RE, _extract_provider_links
 from backend.main import app
 
 
@@ -184,7 +184,8 @@ class TestSongRecognizer(unittest.TestCase):
                 return fake_track
 
             try:
-                with patch.object(rec.shazam, "recognize", side_effect=_mock_recognize):
+                with patch.object(rec.shazam, "recognize", side_effect=_mock_recognize), \
+                     patch.object(MediaProcessor, "search_catalog_by_candidates", new=AsyncMock(return_value=None)):
                     res = await rec.recognize_audio_file(wav_path, allow_metadata_fallback=False)
                     self.assertTrue(res["matched"])
                     self.assertEqual(res["song"]["title"], "Test Track")
@@ -290,7 +291,8 @@ class TestAdvancedMultiSignal(unittest.TestCase):
                     return {}
 
                 recognizer = SongRecognizer()
-                with patch("shazamio.Shazam.recognize", new=_mock_recognize):
+                with patch("shazamio.Shazam.recognize", new=_mock_recognize), \
+                     patch.object(MediaProcessor, "search_catalog_by_candidates", new=AsyncMock(return_value=None)):
                     result = await recognizer.recognize_audio_file(
                         wav_path,
                         source_info={
@@ -308,6 +310,87 @@ class TestAdvancedMultiSignal(unittest.TestCase):
             finally:
                 for _, path in variants:
                     MediaProcessor.cleanup_file(path)
+                MediaProcessor.cleanup_file(wav_path)
+
+        asyncio.run(_run())
+
+    def test_snapchat_domain_boundary_and_title_ranking(self):
+        snap_url = "https://www.snapchat.com/@lo-fiking/spotlight/W7_EDlXWTBiXAEEniNoMPwAAYY210amF6aXV3AZ2QOggbAZ2QOggHAAAAAQ"
+        clean, is_direct, plat = MediaProcessor.normalize_video_url(snap_url)
+        self.assertFalse(is_direct)
+        self.assertEqual(plat, "snapchat")
+        self.assertEqual(MediaProcessor.normalize_video_url("https://t.co/abc123")[2], "twitter")
+        self.assertIsNone(MediaProcessor.normalize_video_url("https://app.box.com/s/123")[2])
+
+        snap_title = (
+            "16.8K likes, 54 comments, and 4.9K shares | Akh Meri Hass Deve | "
+            "Nit Khair Manga | #lyricsreels #musicshorts#SongEdit | "
+            "LO-FI KING (@lo-fiking) | Posted Apr 15, 2026 | Spotlight (1)"
+        )
+        segments = _split_ranked_title_segments(snap_title)
+        self.assertGreaterEqual(len(segments), 2)
+        self.assertEqual(segments[0], "Nit Khair Manga")
+        self.assertFalse(any(s.lower().startswith("spotlight") for s in segments))
+        self.assertFalse(any("likes" in s.lower() or s.lower().startswith("posted ") for s in segments))
+
+    def test_acoustic_enrichment_fills_missing_preview_without_overwriting_track(self):
+        links = _extract_provider_links(
+            {
+                "options": [
+                    {
+                        "actions": [
+                            {"type": "applemusicopen", "uri": "https://music.apple.com/subscribe?mttnagencyid=s2n"},
+                        ]
+                    }
+                ],
+                "providers": [],
+            },
+            "Nit%20Khair%20Manga",
+        )
+        self.assertNotIn("/subscribe", links["apple_music"])
+        self.assertIn("/search?term=", links["apple_music"])
+
+        async def _run():
+            rec = SongRecognizer()
+            wav_path = TEMP_DIR / "test_enrich_source.wav"
+            wav_path.write_bytes(_make_sine_wav_bytes(duration_sec=5.0))
+            shazam_hit = {
+                "track": {
+                    "title": "Nit Khair Manga",
+                    "subtitle": "Rahat Fateh Ali Khan",
+                    "hub": {
+                        "actions": [],
+                        "options": [
+                            {"actions": [{"type": "applemusicopen", "uri": "https://music.apple.com/subscribe?mttn=1"}]}
+                        ],
+                        "providers": [],
+                    },
+                    "sections": [],
+                },
+                "matches": [{"offset": 15.1}],
+            }
+            cat_hit = {
+                "title": 'Nit Khair Manga (from "Raid")',
+                "artist": "Rahat Fateh Ali Khan",
+                "album": "Top 20 - Romantic Songs 2018",
+                "preview_url": "https://audio-ssl.itunes.apple.com/preview.m4a",
+                "cover_art": "https://is1-ssl.mzstatic.com/cover/600x600bb.jpg",
+                "release_year": "2018",
+                "genre": "Bollywood",
+                "apple_music": "https://music.apple.com/us/album/nit-khair-manga/1447879287?i=1447879394",
+            }
+            try:
+                with patch.object(rec.shazam, "recognize", new=AsyncMock(return_value=shazam_hit)), \
+                     patch.object(MediaProcessor, "search_catalog_by_candidates", new=AsyncMock(return_value=cat_hit)):
+                    res = await rec.recognize_audio_file(wav_path)
+                self.assertTrue(res["matched"])
+                self.assertEqual(res["song"]["title"], "Nit Khair Manga")
+                self.assertEqual(res["song"]["artist"], "Rahat Fateh Ali Khan")
+                self.assertEqual(res["song"]["album"], "Top 20 - Romantic Songs 2018")
+                self.assertEqual(res["song"]["release_year"], "2018")
+                self.assertEqual(res["song"]["preview_url"], "https://audio-ssl.itunes.apple.com/preview.m4a")
+                self.assertEqual(res["song"]["links"]["apple_music"], "https://music.apple.com/us/album/nit-khair-manga/1447879287?i=1447879394")
+            finally:
                 MediaProcessor.cleanup_file(wav_path)
 
         asyncio.run(_run())

@@ -123,22 +123,53 @@ def _clean_video_title(raw_title: str, keep_separators: bool = True) -> str:
     return re.sub(r'\s{2,}', ' ', cleaned).strip()
 
 
+def _host_matches_domain(hostname: str, pattern: str) -> bool:
+    """Match hostname strictly on domain-label boundaries to avoid substring collisions like snapcha[t.co]m."""
+    if not hostname or not pattern:
+        return False
+    if "." in pattern:
+        return hostname == pattern or hostname.endswith(f".{pattern}")
+    return any(label.startswith(pattern) for label in hostname.split("."))
+
+
+_SOCIAL_NOISE_SEGMENT_RE = re.compile(
+    r'^(?:spotlight|watch(?:\s+on\s+\w+)?|tiktok|instagram(?:\s+reels?)?|reels?|'
+    r'youtube\s+shorts?|facebook\s+watch|snapchat|posted\s+.*|'
+    r'\d+(?:\.\d+)?[kmb]?\s+(?:likes?|views?|comments?|shares?|plays?).*)$',
+    re.IGNORECASE,
+)
+
+
 def _split_ranked_title_segments(raw_title: str) -> List[str]:
     """
     Split titles like 'How To Make Viral Beat Tutorial | FUNK BALANÇAR #phonk'
-    into cleaned candidate queries, prioritizing concise song-like segments over tutorial chatter.
+    or Snapchat Spotlight metadata lines into cleaned candidate queries, filtering
+    social UI noise and prioritizing concise song-like segments.
     """
-    segments: List[str] = []
-    for raw_part in re.split(r'\s*[\|—:]\s*|\s+-\s+', raw_title):
-        seg = _clean_video_title(raw_part, keep_separators=False).strip(" -—:|")
-        if len(seg) >= 2 and seg not in segments:
-            segments.append(seg)
+    tutorial_words = re.compile(
+        r'\b(?:tutorial|how to|viral|watermark|free|making|cook(?:ing)?|fl\s*studio|like)\b',
+        re.IGNORECASE,
+    )
+    ranked: List[Tuple[bool, int, str]] = []
+    seen = set()
 
-    if len(segments) >= 2:
-        # Shorter concise segments (e.g. 'FUNK BALANÇAR') are usually the track name vs verbose tutorial intros
-        tutorial_words = re.compile(r'\b(?:tutorial|how to|viral|watermark|free|making|cook(?:ing)?|fl\s*studio|like)\b', re.IGNORECASE)
-        segments.sort(key=lambda s: (bool(tutorial_words.search(s)), len(s)))
-    return segments
+    for raw_part in re.split(r'\s*[\|—:]\s*|\s+-\s+', raw_title):
+        has_handle = bool(re.search(r'(?:^|\s|\()@[A-Za-z0-9_.-]+', raw_part))
+        seg = _clean_video_title(re.sub(r'@[A-Za-z0-9_.-]+', '', raw_part), keep_separators=False).strip(" -—:|")
+        if len(seg) < 2:
+            continue
+        if _SOCIAL_NOISE_SEGMENT_RE.match(seg) or re.search(r'\b\d+(?:\.\d+)?[kmb]?\s+(?:likes?|comments?|shares?|views?)\b', seg, re.IGNORECASE):
+            continue
+        key = seg.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        is_secondary = has_handle or bool(tutorial_words.search(seg))
+        ranked.append((is_secondary, len(seg), seg))
+
+    if len(ranked) >= 2:
+        ranked.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in ranked]
 
 
 def _is_disallowed_ip(ip_str: str) -> bool:
@@ -430,15 +461,15 @@ class MediaProcessor:
         clean_match = re.search(r'https?://[^\s<>"\')\]]+', raw_url)
         clean_url = clean_match.group(0).rstrip('.,;:') if clean_match else raw_url.strip()
 
-        lower = clean_url.lower()
+        parsed = urllib.parse.urlparse(clean_url)
+        host_lower = (parsed.hostname or "").lower()
         platform_hint = None
         for domains, hint in PLATFORM_HINTS:
-            if any(d in lower for d in domains):
+            if any(_host_matches_domain(host_lower, d) for d in domains):
                 platform_hint = hint
                 break
 
         # Case-insensitive normalization of YouTube mobile/music subdomains
-        parsed = urllib.parse.urlparse(clean_url)
         if parsed.netloc:
             netloc_lower = parsed.netloc.lower()
             if netloc_lower in ("music.youtube.com", "m.youtube.com"):
@@ -1710,19 +1741,24 @@ class MediaProcessor:
         download_err: Optional[Exception] = None
         returned_wav: Optional[Path] = None
 
+        # Snapchat CDN uses .IRZXSOY video extensions that yt-dlp download=True rejects after delay;
+        # skip directly to Tier 2 stream demux / Tier 2.4 HTML extraction.
+        skip_tier1_download = platform_hint == "snapchat"
+
         try:
             # Tier 1: yt-dlp with range slicing
-            def _download_slice():
-                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                    return ydl.extract_info(clean_url, download=True)
+            if not skip_tier1_download:
+                def _download_slice():
+                    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                        return ydl.extract_info(clean_url, download=True)
 
-            try:
-                info = await loop.run_in_executor(None, _download_slice)
-                if info:
-                    _, extracted_info = cls._extract_yt_info_dict(info, clean_url)
-            except Exception as e:
-                download_err = e
-                logger.warning(f"Tier 1 yt-dlp slice download failed: {e}")
+                try:
+                    info = await loop.run_in_executor(None, _download_slice)
+                    if info:
+                        _, extracted_info = cls._extract_yt_info_dict(info, clean_url)
+                except Exception as e:
+                    download_err = e
+                    logger.warning(f"Tier 1 yt-dlp slice download failed: {e}")
 
             expected_wav = output_base.parent / f"{output_base.stem}.wav"
             if expected_wav.exists() and expected_wav.stat().st_size > 44:

@@ -1,6 +1,7 @@
 import os
 import re
 import asyncio
+import unicodedata
 import urllib.parse
 import logging
 from pathlib import Path
@@ -30,7 +31,7 @@ def _extract_provider_links(hub: Dict[str, Any], search_query: str) -> Dict[str,
         for act in opt.get("actions", []):
             act_type = act.get("type", "")
             uri = act.get("uri") or ""
-            if act_type == "applemusicopen" and uri:
+            if act_type == "applemusicopen" and uri and ("/album/" in uri or "/song/" in uri):
                 apple_music_url = uri
             elif "spotify" in uri.lower() and uri.startswith("http"):
                 spotify_url = uri
@@ -205,6 +206,28 @@ class SongRecognizer:
         provider_links = _extract_provider_links(hub, search_query)
         shazam_url = track.get("url")
 
+        # Enrich missing preview_url / album metadata / Apple link via catalog lookup without changing acoustic title/artist
+        needs_enrichment = (
+            not preview_url
+            or album == "Unknown Album"
+            or not release_year
+            or "/search?" in (provider_links.get("apple_music") or "")
+        )
+        if needs_enrichment and title and title != "Unknown Title":
+            try:
+                cat_hit = await MediaProcessor.search_catalog_by_candidates([f"{title} {artist}".strip()])
+                if cat_hit and self._is_matching_catalog_enrichment(title, artist, cat_hit):
+                    preview_url = preview_url or cat_hit.get("preview_url")
+                    if album == "Unknown Album" and cat_hit.get("album"):
+                        album = cat_hit["album"]
+                    release_year = release_year or cat_hit.get("release_year")
+                    if not cover_art and cat_hit.get("cover_art"):
+                        cover_art = cat_hit["cover_art"]
+                    if "/search?" in (provider_links.get("apple_music") or "") and cat_hit.get("apple_music"):
+                        provider_links["apple_music"] = cat_hit["apple_music"]
+            except Exception as enrich_err:
+                logger.debug(f"Catalog enrichment skipped: {enrich_err}")
+
         offset_seconds = None
         if matches:
             raw_offset = matches[0].get("offset")
@@ -241,6 +264,28 @@ class SongRecognizer:
             },
             "source_info": source_info or {},
         }
+
+    @staticmethod
+    def _is_matching_catalog_enrichment(acoustic_title: str, acoustic_artist: str, hit: Dict[str, Any]) -> bool:
+        """Verify a catalog record closely matches the Shazam-verified title and artist before enriching fields."""
+        def _tokens(val: str) -> set:
+            folded = unicodedata.normalize("NFKD", val or "").encode("ascii", "ignore").decode("ascii").lower()
+            folded = re.sub(r'\([^)]*\)|\[[^\]]*\]', ' ', folded)
+            return {tok for tok in re.findall(r'[a-z0-9]+', folded) if len(tok) >= 2}
+
+        t_ac = _tokens(acoustic_title)
+        t_hit = _tokens(hit.get("title", ""))
+        if not t_ac or not t_hit:
+            return False
+        title_overlap = len(t_ac & t_hit) / len(t_ac)
+        if title_overlap < 0.75:
+            return False
+
+        a_ac = _tokens(acoustic_artist)
+        a_hit = _tokens(hit.get("artist", ""))
+        if a_ac and a_hit:
+            return len(a_ac & a_hit) >= 1 and (len(a_ac & a_hit) / min(len(a_ac), len(a_hit))) >= 0.5
+        return True
 
     async def resolve_song_from_metadata(
         self,

@@ -1259,14 +1259,15 @@ document.addEventListener('DOMContentLoaded', () => {
     cleanTitle = cleanTitle.replace(/["'#]/g, '').replace(/\s{2,}/g, ' ').trim();
 
     const candidates = [];
+    const socialNoiseRe = /^(?:spotlight|tiktok|instagram(?:\s+reels?)?|youtube\s+shorts?|snapchat|posted\s+.*|\d+(?:\.\d+)?[kmb]?\s+(?:likes?|views?|comments?|shares?).*)$/i;
     const parts = rawTitle
       .split(/\s*[-—:|]\s*/)
       .map(s => {
-        let seg = s.replace(/#\w+/g, '').replace(/\[.*?\]|\(.*?\)/g, '');
+        let seg = s.replace(/#\w+/g, '').replace(/@[\w.-]+/g, '').replace(/\[.*?\]|\(.*?\)/g, '');
         noises.forEach(n => { seg = seg.replace(new RegExp(`\\b${n}\\b`, 'gi'), ''); });
         return seg.replace(/["'#]/g, '').replace(/\s{2,}/g, ' ').trim();
       })
-      .filter(s => s.length >= 2);
+      .filter(s => s.length >= 2 && !socialNoiseRe.test(s) && !/\b\d+(?:\.\d+)?[kmb]?\s+(?:likes?|comments?|shares?)\b/i.test(s));
     if (parts.length >= 2) {
       const sortedParts = [...parts].sort((a, b) => a.length - b.length);
       sortedParts.forEach(p => candidates.push(p));
