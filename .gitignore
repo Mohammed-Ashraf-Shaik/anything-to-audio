@@ -23,6 +23,8 @@ temp_media/
 
 # Logs & Diagnostics
 *.log
+*.apk
+*.apks
 
 # OS & IDE Files
 .DS_Store

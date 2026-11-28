@@ -12,10 +12,10 @@ pinned: false
 
 <div align="center">
 
-[![Release APK (Universal)](https://img.shields.io/badge/⬇️%20RELEASE%20APK-SonicAM%20v1.2.5%20(Universal)-e5a950?style=for-the-badge&logo=android&logoColor=black)](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk)
-[![Debug APK (Standalone)](https://img.shields.io/badge/⬇️%20DEBUG%20APK-SonicAM%20v1.2.5%20(Zero%20Warnings)-22c55e?style=for-the-badge&logo=android&logoColor=black)](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM-Debug.apk)
+[![Download SonicAM APK (Universal)](https://img.shields.io/badge/⬇️%20DOWNLOAD%20APK-SonicAM%20v1.2.5%20(Universal)-e5a950?style=for-the-badge&logo=android&logoColor=black)](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk)
 [![Live Web Engine (Vercel)](https://img.shields.io/badge/🌐%20LIVE%20WEBSITE-SonicAM%20Cloud%20Engine-009688?style=for-the-badge&logo=vercel&logoColor=white)](https://anything-to-audio-am.vercel.app/)
 [![Hugging Face Space](https://img.shields.io/badge/🤗%20Hugging%20Face-SonicAM%20Space-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/spaces/Mohammed-Ashraf-Shaik/SONICAM)
+[![Support & Issues](https://img.shields.io/badge/💬%20SUPPORT-GitHub%20Issues-8c4a22?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/issues)
 [![Compatibility](https://img.shields.io/badge/Compatibility-All%20Android%20Phones%20%26%20Tablets%20(7.0%20to%2015+)-d97706?style=for-the-badge&logo=googleplay&logoColor=white)](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases)
 [![GitHub Actions CI](https://img.shields.io/badge/📦%20GitHub%20Actions-Latest%20APK%20Build-8c4a22?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/actions/workflows/build-apk.yml)
 
@@ -84,11 +84,9 @@ Whether you have an **Instagram Reel, YouTube Short, TikTok clip, Twitter/X vide
 - **Zero Metro Server Dependency**: Pre-bundled with Hermes bytecode and configured with developer support disabled (`getUseDeveloperSupport() = false`) so the APK opens immediately without looking for `localhost:8081`.
 
 ### 7. 🤖 Automated GitHub Actions Android APK Builder
-- Continuous integration pipeline automatically compiles universal Android APKs on every release tag or push:
-  - `SonicAM.apk` (Signed Release APK)
-  - `SonicAM-Release.apk` (Signed Release APK)
-  - `SonicAM-Debug.apk` (Standalone Debug APK)
-- Automatically verifies that `index.android.bundle` is physically packaged inside the APK before publishing to GitHub Releases.
+- Continuous integration pipeline automatically compiles the universal signed Android APK (`SonicAM.apk`) on every push to `mobile/**` or `frontend/**`, pruning legacy releases so only the latest version remains published:
+  - **`SonicAM.apk`** (Universal Signed Release APK)
+- Automatically verifies that `index.android.bundle` is physically packaged inside `SonicAM.apk` before publishing to GitHub Releases.
 
 ---
 
@@ -315,14 +313,12 @@ npx expo start
 - Scan the interactive QR code with **Expo Go** on your physical phone.
 
 ### Compiling Standalone Android APK (CI/CD)
-The project includes a GitHub Actions workflow (`.github/workflows/build-apk.yml`) that builds standalone APKs:
+The project includes a GitHub Actions workflow (`.github/workflows/build-apk.yml`) that builds the standalone APK and keeps only the latest release:
 1. Go to your repository on GitHub.
 2. Click the **Actions** tab.
 3. Select **Build Android APK** in the left sidebar.
-4. Click **Run workflow** → select `both`, `release`, or `debug` → click **Run workflow**.
-5. Once the build completes (~5–8 minutes), download the generated `.apk` directly from the release page or workflow artifacts:
-   - **`SonicAM.apk`**: Universal signed production release APK.
-   - **`SonicAM-Debug.apk`**: Standalone debug APK with zero certificate warnings.
+4. Click **Run workflow** → select `release` (or `debug`) → click **Run workflow**.
+5. Once the build completes (~5–8 minutes), download the single generated **`SonicAM.apk`** directly from the latest release page or workflow artifacts.
 
 ---
 

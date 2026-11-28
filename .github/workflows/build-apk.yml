@@ -6,12 +6,11 @@ on:
       build_type:
         description: "Choose APK Build Type"
         required: true
-        default: "both"
+        default: "release"
         type: choice
         options:
           - release
           - debug
-          - both
   push:
     branches:
       - main
@@ -28,8 +27,10 @@ jobs:
       contents: write
 
     steps:
-      - name: 📥 Checkout Repository
+      - name: 📥 Checkout Repository (with Git LFS PNG assets)
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: ☕ Setup Java (JDK 17)
         uses: actions/setup-java@v4
@@ -60,9 +61,15 @@ jobs:
 
       - name: 🏗️ Expo Prebuild (Generate Native Android Project)
         working-directory: ./mobile
+        env:
+          CI: "1"
+          EXPO_NO_TELEMETRY: "1"
         run: |
           # Regenerate the bundled WebView HTML asset
-          python3 build_bundle.py || true
+          python3 build_bundle.py
+
+          # Verify PNG assets are real binary PNGs (not Git LFS pointer stubs)
+          file assets/icon.png assets/splash-icon.png assets/adaptive-icon.png
 
           # Generate the native Android project from the Expo config
           npx expo prebuild --platform android --clean
@@ -75,7 +82,6 @@ jobs:
             app/src/main/AndroidManifest.xml || true
 
           # 2. Configure debuggableVariants = [] and lint options into app/build.gradle
-          # debuggableVariants = [] forces Gradle to package the offline JS bundle into Debug APKs as well (Release bundles by default)
           node -e '
           const fs = require("fs");
           const file = "app/build.gradle";
@@ -91,9 +97,7 @@ jobs:
           fs.writeFileSync(file, content);
           '
 
-          # 3. Disable developer support in MainApplication
-          # When getUseDeveloperSupport returns false, React Native NEVER attempts to connect
-          # to localhost:8081 / Metro development server. It loads the embedded bundle directly.
+          # 3. Disable developer support in MainApplication so React Native embeds the offline bundle
           node -e '
           const fs = require("fs");
           const path = require("path");
@@ -121,9 +125,6 @@ jobs:
           org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m
           EOF
 
-          echo "=== gradle.properties ==="
-          tail -10 gradle.properties
-
       - name: 🔨 Build Release APK (Signed Standalone)
         if: ${{ github.event.inputs.build_type != 'debug' }}
         working-directory: ./mobile/android
@@ -133,7 +134,6 @@ jobs:
 
           chmod +x gradlew
 
-          # Keystore for signing
           KEYSTORE="${{ github.workspace }}/mobile/sonicam-release.keystore"
           if [ ! -f "$KEYSTORE" ]; then
             echo "Generating keystore..."
@@ -151,10 +151,6 @@ jobs:
           RELEASE_DIR="app/build/outputs/apk/release"
           mkdir -p app/build/outputs/apk/output
 
-          echo "=== Release directory contents ==="
-          ls -lah "$RELEASE_DIR"
-
-          # Pick the unsigned or release APK
           if [ -f "$RELEASE_DIR/app-release-unsigned.apk" ]; then
             SRC="$RELEASE_DIR/app-release-unsigned.apk"
           elif [ -f "$RELEASE_DIR/app-release.apk" ]; then
@@ -167,22 +163,19 @@ jobs:
           $ZIPALIGN -p -f 4 "$SRC" app/build/outputs/apk/output/aligned-release.apk
           $APKSIGNER sign \
             --ks "$KEYSTORE" --ks-alias sonicam --ks-pass pass:sonicam123 \
-            --out app/build/outputs/apk/output/SonicAM-Release.apk \
+            --out app/build/outputs/apk/output/SonicAM.apk \
             app/build/outputs/apk/output/aligned-release.apk
+          rm -f app/build/outputs/apk/output/aligned-release.apk
 
-          cp app/build/outputs/apk/output/SonicAM-Release.apk \
-             app/build/outputs/apk/output/SonicAM.apk
+          # Verify the offline JS bundle is physically inside SonicAM.apk
+          unzip -l app/build/outputs/apk/output/SonicAM.apk | grep "index.android.bundle" \
+            || { echo "FATAL: JS bundle missing from SonicAM.apk!"; exit 1; }
 
-          # VERIFY the JS bundle is physically inside the Release APK
-          echo "=== Checking JS bundle is inside Release APK ==="
-          unzip -l app/build/outputs/apk/output/SonicAM-Release.apk | grep "index.android.bundle" \
-            || { echo "FATAL: JS bundle missing from Release APK!"; exit 1; }
+          $APKSIGNER verify --verbose app/build/outputs/apk/output/SonicAM.apk
+          echo "✅ SonicAM.apk OK: $(stat -c%s app/build/outputs/apk/output/SonicAM.apk) bytes"
 
-          $APKSIGNER verify --verbose app/build/outputs/apk/output/SonicAM-Release.apk
-          echo "✅ Release APK OK: $(stat -c%s app/build/outputs/apk/output/SonicAM-Release.apk) bytes"
-
-      - name: 🔨 Build Debug APK (Standalone, No Play Protect Warnings)
-        if: ${{ github.event.inputs.build_type != 'release' }}
+      - name: 🔨 Build Debug APK (Optional Manual Trigger Only)
+        if: ${{ github.event.inputs.build_type == 'debug' }}
         working-directory: ./mobile/android
         run: |
           export PATH="${{ github.workspace }}/mobile/node_modules/.bin:$PATH"
@@ -193,27 +186,47 @@ jobs:
 
           mkdir -p app/build/outputs/apk/output
           cp app/build/outputs/apk/debug/app-debug.apk \
-             app/build/outputs/apk/output/SonicAM-Debug.apk
+             app/build/outputs/apk/output/SonicAM.apk
 
-          # VERIFY the JS bundle is physically inside the Debug APK
-          echo "=== Checking JS bundle is inside Debug APK ==="
-          unzip -l app/build/outputs/apk/output/SonicAM-Debug.apk | grep "index.android.bundle" \
-            || { echo "FATAL: JS bundle missing from Debug APK!"; exit 1; }
+          unzip -l app/build/outputs/apk/output/SonicAM.apk | grep "index.android.bundle" \
+            || { echo "FATAL: JS bundle missing from SonicAM.apk!"; exit 1; }
 
-          echo "✅ Debug APK OK: $(stat -c%s app/build/outputs/apk/output/SonicAM-Debug.apk) bytes"
+          echo "✅ SonicAM.apk (Debug) OK: $(stat -c%s app/build/outputs/apk/output/SonicAM.apk) bytes"
 
-      - name: 📋 List All Built APKs
+      - name: 📋 List Built APK
         working-directory: ./mobile/android
-        run: ls -lh app/build/outputs/apk/output/ || true
+        run: ls -lh app/build/outputs/apk/output/
 
-      - name: 📤 Upload APK Artifacts
+      - name: 📤 Upload Latest APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: SonicAM-Android-APK-v1.2.5
-          path: mobile/android/app/build/outputs/apk/output/*.apk
-          retention-days: 30
+          path: mobile/android/app/build/outputs/apk/output/SonicAM.apk
+          retention-days: 7
 
-      - name: 🚀 Publish to GitHub Releases
+      - name: 🧹 Remove Old Releases & Legacy APKs (Keep Latest Only)
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          LATEST_TAG="v1.2.5"
+          # Delete all older releases and their git tags
+          for tag in $(gh release list --limit 100 --json tagName -q '.[].tagName'); do
+            if [ "$tag" != "$LATEST_TAG" ]; then
+              echo "Deleting old release and tag: $tag"
+              gh release delete "$tag" --yes --cleanup-tag || true
+            fi
+          done
+
+          # If LATEST_TAG already existed with older duplicate assets, remove non-SonicAM.apk assets
+          for asset in $(gh release view "$LATEST_TAG" --json assets -q '.assets[].name' 2>/dev/null || true); do
+            if [ "$asset" != "SonicAM.apk" ]; then
+              echo "Deleting extra asset $asset from $LATEST_TAG"
+              gh release delete-asset "$LATEST_TAG" "$asset" --yes || true
+            fi
+          done
+
+      - name: 🚀 Publish Latest Release (SonicAM.apk Only)
         uses: softprops/action-gh-release@v2
         if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         with:
@@ -223,14 +236,10 @@ jobs:
           body: |
             ## ☕ SonicAM v1.2.5 — Universal Android APK
 
-            **✅ 100% Standalone & Pre-bundled** — Launches instantly on any device without development server.
+            **✅ 100% Standalone & Pre-bundled** — Launches instantly on any device without a development server.
 
-            ### 📦 Download Options
-            | File | Type | Recommended For |
-            |---|---|---|
-            | **[SonicAM.apk](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk)** | Signed Release | **Universal Official Production APK** (Phones, Phablets & Tablets) |
-            | **[SonicAM-Release.apk](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM-Release.apk)** | Signed Release | Same as SonicAM.apk |
-            | **[SonicAM-Debug.apk](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM-Debug.apk)** | Standalone Debug | Direct install with zero Play Protect signature prompts |
+            ### 📦 Download
+            - **[SonicAM.apk](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk)** — Signed Universal Production APK (Phones, Phablets & Tablets)
 
             ### 📱 Compatibility
             - **OS**: Android 7.0 (Nougat) to Android 15+
@@ -238,10 +247,9 @@ jobs:
             - **Devices**: All smartphones, phablets, foldables, and tablets
 
             ### 🚀 Installation Guide
-            1. Download `SonicAM.apk` or `SonicAM-Debug.apk`.
+            1. Download `SonicAM.apk`.
             2. If you have an older version installed, uninstall it first.
-            3. Open your device's **Files** or **Downloads** app and tap the APK to install.
-            4. Tap **Open** — SonicAM will launch immediately into the dark roast interface with full song detection.
-          files: mobile/android/app/build/outputs/apk/output/*.apk
+            3. Open your device's **Files** or **Downloads** app and tap `SonicAM.apk` to install.
+          files: mobile/android/app/build/outputs/apk/output/SonicAM.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
