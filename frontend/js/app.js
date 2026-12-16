@@ -13,6 +13,24 @@ document.addEventListener('DOMContentLoaded', () => {
     return true;
   }
 
+  // Keep the optional video parser out of the startup document. The APK
+  // provides the code locally, only for a file that needs clipping.
+  function loadAudioReader(signal) {
+    if (window.sonicamAudioClip || !window.ReactNativeWebView) return Promise.resolve();
+    return new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        window.removeEventListener('sonicam-reader-ready', finish);
+        resolve();
+      };
+      const timer = setTimeout(finish, 8000);
+      signal.addEventListener('abort', finish, { once: true });
+      window.addEventListener('sonicam-reader-ready', finish);
+      sendNative({ type: 'LOAD_AUDIO_READER' });
+    });
+  }
+
   // Initialize Visualizer
   const visualizer = new SonicVisualizer('visualizerCanvas');
 
@@ -596,6 +614,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (SonicAPI.cloud && (video || file.size > 4 * 1024 * 1024)) {
         setProgress('Extracting an audio clip on this device…');
         let clip;
+        await loadAudioReader(signal);
+        SonicAPI.checkCancelled(signal);
         if (window.sonicamAudioClip) {
           try { clip = await window.sonicamAudioClip(file, signal); }
           catch (_) { SonicAPI.checkCancelled(signal); }
@@ -630,6 +650,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function releaseMic(session, message = 'Tap the microphone to listen') {
     clearInterval(session.timer);
+    clearTimeout(session.permissionTimer);
     if (session.stream) session.stream.getTracks().forEach(track => track.stop());
     if (recording !== session) return;
     recording = null;
@@ -670,11 +691,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const session = { chunks: [] };
     recording = session;
     micStatusText.textContent = 'Waiting for microphone access…';
+    session.permissionTimer = setTimeout(() => {
+      releaseMic(session, 'Microphone access timed out. Check permissions and tap to retry.');
+    }, 60000);
     setBusy();
     try {
       // react-native-webview handles Android's permission request as part of
       // getUserMedia. A second, independent permission prompt races that one.
       session.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      clearTimeout(session.permissionTimer);
       if (recording !== session || document.hidden) {
         releaseMic(session);
         return;
@@ -729,11 +754,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function onBackground() {
     audioPreviewElement.pause();
-    discardRecording();
+    // Android may pause the WebView while showing the OS permission dialog.
+    // No audio is captured yet. A late grant is also checked against
+    // document.hidden before starting the recorder.
+    if (recording && recording.started) discardRecording();
   }
 
   document.addEventListener('visibilitychange', () => { if (document.hidden) onBackground(); });
-  window.addEventListener('pagehide', onBackground);
+  window.addEventListener('pagehide', () => {
+    audioPreviewElement.pause();
+    discardRecording();
+  });
   window.addEventListener('sonicam-background', onBackground);
 
   async function runDetection(message, task) {

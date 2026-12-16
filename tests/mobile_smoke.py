@@ -22,6 +22,7 @@ class TestMobile(unittest.TestCase):
     def setUpClass(cls):
         js = (ROOT / "mobile/assets/bundled_html.js").read_text()
         cls.html = json.loads(js.split("BUNDLED_HTML = ", 1)[1].strip().rstrip(";"))
+        cls.reader = json.loads(js.split("AUDIO_READER = ", 1)[1].splitlines()[0].rstrip(";"))
         cls.pw = sync_playwright().start()
         cls.browser = cls.pw.chromium.launch(
             executable_path=os.getenv("CHROMIUM_PATH"),
@@ -173,6 +174,17 @@ class TestMobile(unittest.TestCase):
         self.assertEqual(len(self.posts), 1)
 
     def test_android_video_with_trailing_index(self):
+        self.assertNotIn("EncodedPacketSink", self.html)
+        self.assertTrue(self.page.evaluate("typeof window.sonicamAudioClip === 'undefined'"))
+        self.page.evaluate("""reader => {
+            window.ReactNativeWebView = { postMessage(message) {
+                if (JSON.parse(message).type !== 'LOAD_AUDIO_READER') throw Error('Unexpected request');
+                const script = document.createElement('script');
+                script.textContent = reader;
+                document.head.appendChild(script);
+                script.remove();
+            } };
+        }""", self.reader)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "movie.mp4"
             subprocess.run([
@@ -219,6 +231,25 @@ class TestMobile(unittest.TestCase):
         part = self.post_file()
         self.assertEqual(part.get_param("name", header="content-disposition"), "audio_blob")
         self.assertGreater(len(part.get_payload(decode=True)), 500)
+
+    def test_permission_dialog_and_background_recording_are_distinct(self):
+        self.page.click("#tabMicBtn")
+        self.page.evaluate("""() => {
+          const getMedia = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+          navigator.mediaDevices.getUserMedia = async (options) => {
+            window.dispatchEvent(new Event('sonicam-background'));
+            navigator.mediaDevices.getUserMedia = getMedia;
+            throw new DOMException('', 'NotAllowedError');
+          };
+        }""")
+        self.page.click("#btnRecordMic")
+        expect(self.page.locator("#micStatusText")).to_contain_text("blocked")
+        self.page.click("#btnRecordMic")
+        expect(self.page.locator("#micTimer")).to_be_visible()
+        self.page.evaluate("window.dispatchEvent(new Event('sonicam-background'))")
+        expect(self.page.locator("#micTimer")).to_be_hidden()
+        expect(self.page.locator("#micStatusText")).to_contain_text("cancelled")
+        self.assertEqual(self.posts, [])
 
     def test_denied_permission_and_recorder_error(self):
         self.page.click("#tabMicBtn")

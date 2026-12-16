@@ -1,12 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Alert, AppState, BackHandler, Linking, Platform, Pressable,
+  ActivityIndicator, Alert, AppState, BackHandler, Linking, Platform, Pressable,
   Share, StatusBar, StyleSheet, Text, View,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import { BUNDLED_HTML, BACKEND_URL } from './assets/bundled_html';
+import { AUDIO_READER, BUNDLED_HTML, BACKEND_URL } from './assets/bundled_html';
 
 // A stable HTTPS origin enables getUserMedia and persistent local history.
 const source = { html: BUNDLED_HTML, baseUrl: BACKEND_URL + '/' };
@@ -57,6 +57,8 @@ export default function App() {
         { text: 'Cancel', style: 'cancel' },
         { text: 'Close', onPress: () => BackHandler.exitApp() },
       ]);
+    } else if (data.type === 'LOAD_AUDIO_READER') {
+      webView.current?.injectJavaScript(AUDIO_READER);
     } else if (data.type === 'PASTE') {
       // The WebView Clipboard API is unavailable on many Android versions.
       const text = await Clipboard.getStringAsync().catch(() => '');
@@ -81,6 +83,11 @@ export default function App() {
             }}>
               <Text style={styles.label}>Reload SonicAM</Text>
             </Pressable>
+            <Pressable accessibilityRole="link" style={styles.browserLink} onPress={() => {
+              Linking.openURL(source.baseUrl).catch(() => Alert.alert('Unable to open a browser'));
+            }}>
+              <Text style={styles.text}>Open in browser</Text>
+            </Pressable>
           </View>
         ) : (
           <WebView
@@ -88,6 +95,14 @@ export default function App() {
             ref={webView}
             style={styles.container}
             source={source}
+            startInLoadingState
+            renderLoading={() => (
+              <View style={[StyleSheet.absoluteFill, styles.recovery, styles.container]}>
+                <ActivityIndicator color="#e5a950" />
+                <Text style={styles.text}>Opening SonicAM…</Text>
+              </View>
+            )}
+            androidLayerType={generation ? 'software' : 'none'}
             originWhitelist={['*']}
             onMessage={handleMessage}
             onShouldStartLoadWithRequest={shouldNavigate}
@@ -113,5 +128,6 @@ const styles = StyleSheet.create({
   recovery: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 32 },
   text: { color: '#faf5ed', fontSize: 17, textAlign: 'center', marginBottom: 20 },
   retry: { padding: 16, borderRadius: 12, backgroundColor: '#e5a950' },
+  browserLink: { padding: 16 },
   label: { fontWeight: '700', color: '#0c0907' },
 });

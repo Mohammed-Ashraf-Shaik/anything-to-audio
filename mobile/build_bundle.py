@@ -30,20 +30,9 @@ def build_html():
     css = (WEB / "css/styles.css").read_text(encoding="utf-8")
     html = html.replace('<link rel="stylesheet" href="css/styles.css">', f'<style>{css}</style>')
 
-    clip_js = subprocess.check_output([
-        "node", "-e",
-        """process.stdout.write(require('esbuild').buildSync({
-          entryPoints: ['audio-clip.js'], bundle: true, write: false, minify: true,
-          target: 'chrome80', format: 'iife', legalComments: 'inline',
-        }).outputFiles[0].text)""",
-    ], cwd=MOBILE, encoding="utf-8")
-
-    # Keep the optional media parser isolated so older WebViews can still
-    # open the app, use the microphone, search and upload files.
     bootstrap = (
         f'<script>window.SONICAM_IS_MOBILE_APP=true;'
         f'window.SONICAM_BACKEND_URL={json.dumps(BACKEND_URL)};</script>'
-        f'<script>{clip_js}</script>'
     )
     for name in ("visualizer", "recognition", "app"):
         marker = f'<script src="js/{name}.js"></script>'
@@ -56,9 +45,29 @@ def build_html():
     return html
 
 
+def build_reader():
+    # Ship the parser in the APK without passing it through loadDataWithBaseURL
+    # each time the app starts. Only this bundled code is injected.
+    clip_js = subprocess.check_output([
+        "node", "-e",
+        """process.stdout.write(require('esbuild').buildSync({
+          entryPoints: ['audio-clip.js'], bundle: true, write: false, minify: true,
+          target: 'chrome80', format: 'iife', legalComments: 'inline',
+        }).outputFiles[0].text)""",
+    ], cwd=MOBILE, encoding="utf-8")
+    return (
+        "(function(){try{if(!window.sonicamAudioClip && typeof BigInt === 'function'){"
+        "const script = document.createElement('script');"
+        f"script.textContent = {json.dumps(clip_js)};"
+        "document.head.appendChild(script);script.remove();"
+        "}}finally{window.dispatchEvent(new Event('sonicam-reader-ready'));}})();true;"
+    )
+
+
 if __name__ == "__main__":
     dest = MOBILE / "assets/bundled_html.js"
     module = (f"export const BACKEND_URL = {json.dumps(BACKEND_URL)};\n"
+              f"export const AUDIO_READER = {json.dumps(build_reader())};\n"
               f"export const BUNDLED_HTML = {json.dumps(build_html())};\n")
     dest.write_text(module, encoding="utf-8")
     print(f"Bundled {len(module):,} bytes for the WebView.")
