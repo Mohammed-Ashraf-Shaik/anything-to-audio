@@ -19,7 +19,7 @@ from backend.config import (
     FFMPEG_PATH,
     FFPROBE_PATH,
 )
-from backend.media_processor import MediaProcessor
+from backend.media_processor import CatalogUnavailable, MediaProcessor
 from backend.recognizer import SongRecognizer
 
 logger = logging.getLogger("SonicAM.Server")
@@ -125,7 +125,10 @@ async def recognize_url(payload: UrlRecognizeRequest):
     else:
         if "://" in raw_input:
             raise HTTPException(status_code=400, detail="Use an HTTP or HTTPS link.")
-        resolved = await recognizer.resolve_song_from_metadata({"query": raw_input})
+        try:
+            resolved = await recognizer.resolve_song_from_metadata({"query": raw_input})
+        except CatalogUnavailable as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
         if resolved and resolved.get("matched"):
             return resolved
         return recognizer._build_not_found_response({"query": raw_input})

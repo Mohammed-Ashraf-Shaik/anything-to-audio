@@ -52,7 +52,29 @@ class TestApi(unittest.IsolatedAsyncioTestCase):
                 resp = await self.client.post("/api/recognize/url", json={"url": query})
                 self.assertEqual(resp.status_code, 200)
                 self.assertFalse(resp.json()["matched"])
-                lookup.assert_awaited_with([query])
+                lookup.assert_awaited_with([query], require_response=True)
+
+    async def test_catalog_outage_is_distinct_from_empty_results(self):
+        for replies, status in [
+            ([TimeoutError(), io.BytesIO(b'{"error": "busy"}')], 503),
+            ([TimeoutError(), io.BytesIO(b'{"data": []}')], 200),
+            ([io.BytesIO(b'{"results": []}'), TimeoutError()], 200),
+        ]:
+            with patch("urllib.request.urlopen", side_effect=replies) as fetch:
+                resp = await self.client.post("/api/recognize/url", json={"url": "7"})
+                self.assertEqual(fetch.call_count, 2)
+                self.assertEqual(resp.status_code, status)
+                if status == 200:
+                    self.assertFalse(resp.json()["matched"])
+
+    async def test_fingerprint_client_respects_host_network_configuration(self):
+        for bypass in (False, True):
+            with patch("urllib.request.getproxies", return_value={"https": "http://example.org:3128"}), \
+                 patch("urllib.request.proxy_bypass", return_value=bypass):
+                client = SongRecognizer()
+                with patch.object(client.shazam, "recognize", new=AsyncMock(return_value={})) as call:
+                    await client._recognize_single_window(Path("test.wav"))
+                    call.assert_awaited_once_with("test.wav", proxy=None if bypass else "http://example.org:3128")
 
     async def test_youtube_metadata_is_not_its_own_audio_match(self):
         hit = {"title": "Song", "artist": "Artist", "album": "", "genre": "Music",

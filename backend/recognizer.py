@@ -3,6 +3,7 @@ import re
 import asyncio
 import math
 import urllib.parse
+import urllib.request
 import logging
 from pathlib import Path
 from typing import Dict, Any, Optional, List
@@ -59,11 +60,14 @@ def _extract_provider_links(hub: Dict[str, Any], search_query: str) -> Dict[str,
 class SongRecognizer:
     def __init__(self):
         self.shazam = Shazam()
+        # Shazamio's HTTP client ignores environment proxies by default.
+        self.proxy = (None if urllib.request.proxy_bypass("amp.shazam.com")
+                      else urllib.request.getproxies().get("https"))
 
     async def _recognize_single_window(self, audio_path: Path) -> Dict[str, Any]:
         """Run bounded-timeout Shazam recognition on a single audio file."""
         result = await asyncio.wait_for(
-            self.shazam.recognize(str(audio_path)),
+            self.shazam.recognize(str(audio_path), proxy=self.proxy),
             timeout=SHAZAM_TIMEOUT_SECONDS,
         )
         if not isinstance(result, dict):
@@ -368,7 +372,9 @@ class SongRecognizer:
             if len(cleaned_ocr) >= 3 and not GENERIC_FILENAME_RE.match(cleaned_ocr):
                 candidates.append(cleaned_ocr)
 
-        catalog_hit = await MediaProcessor.search_catalog_by_candidates(candidates)
+        catalog_hit = await MediaProcessor.search_catalog_by_candidates(
+            candidates, require_response=bool(source_info.get("query"))
+        )
 
         # 6. Lazy Thumbnail OCR ONLY if earlier text/description/title/URL signals yielded nothing
         if not catalog_hit and thumbnail and not ocr_texts:

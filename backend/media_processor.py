@@ -205,6 +205,10 @@ def _is_disallowed_ip(ip_str: str) -> bool:
         return True
 
 
+class CatalogUnavailable(RuntimeError):
+    """No catalog returned a usable response to an explicit search."""
+
+
 class MediaProcessor:
     @staticmethod
     def generate_temp_path(extension: str = "wav") -> Path:
@@ -550,7 +554,9 @@ class MediaProcessor:
         return overlap + (3 if q_tokens == title_tokens else 0)
 
     @classmethod
-    async def search_catalog_by_candidates(cls, candidates: List[str]) -> Optional[Dict[str, Any]]:
+    async def search_catalog_by_candidates(
+        cls, candidates: List[str], *, require_response: bool = False
+    ) -> Optional[Dict[str, Any]]:
         """
         Query iTunes Search API and Deezer Search API across ranked candidate queries,
         returning the strongest verified catalog match (with artwork + preview stream).
@@ -559,7 +565,7 @@ class MediaProcessor:
         seen = set()
         for q in candidates:
             q_s = re.sub(r'\s{2,}', ' ', str(q or "")).strip()
-            if len(q_s) < 2 or re.match(r'^https?://', q_s, re.IGNORECASE):
+            if not q_s or (len(q_s) < 2 and not require_response) or re.match(r'^https?://', q_s, re.IGNORECASE):
                 continue
             key = q_s.lower()
             if key not in seen:
@@ -574,6 +580,8 @@ class MediaProcessor:
         def _search_sync() -> Optional[Dict[str, Any]]:
             # Keep the whole search bounded when one or both providers are slow.
             deadline = time.monotonic() + 12
+            answered = False
+            timeout = 6 if require_response else 4
             for query in clean_cands[:12]:
                 if time.monotonic() >= deadline:
                     break
@@ -581,8 +589,11 @@ class MediaProcessor:
                 try:
                     url = f"https://itunes.apple.com/search?term={urllib.parse.quote(query)}&entity=song&limit=4"
                     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req, timeout=max(0.1, min(4, deadline - time.monotonic()))) as resp:
+                    with urllib.request.urlopen(req, timeout=max(0.1, min(timeout, deadline - time.monotonic()))) as resp:
                         data = json.loads(resp.read().decode())
+                        if not isinstance(data.get("results"), list):
+                            raise ValueError("Missing iTunes search results")
+                        answered = True
                         best_item = None
                         best_score = 0
                         for item in data.get("results", []):
@@ -610,8 +621,11 @@ class MediaProcessor:
                 try:
                     dz_url = f"https://api.deezer.com/search?q={urllib.parse.quote(query)}&limit=4"
                     req = urllib.request.Request(dz_url, headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req, timeout=max(0.1, min(4, deadline - time.monotonic()))) as resp:
+                    with urllib.request.urlopen(req, timeout=max(0.1, min(timeout, deadline - time.monotonic()))) as resp:
                         dz_data = json.loads(resp.read().decode())
+                        if not isinstance(dz_data.get("data"), list):
+                            raise ValueError("Missing Deezer search results")
+                        answered = True
                         best_dz = None
                         best_score = 0
                         for item in dz_data.get("data", []):
@@ -636,6 +650,8 @@ class MediaProcessor:
                 except Exception as e:
                     logger.debug(f"Deezer catalog note for '{query}': {e}")
 
+            if require_response and not answered:
+                raise CatalogUnavailable("Music search is temporarily unavailable. Please try again.")
             return None
 
         return await loop.run_in_executor(None, _search_sync)
