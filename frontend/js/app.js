@@ -3,190 +3,14 @@
  */
 
 document.addEventListener('DOMContentLoaded', () => {
-  // 24/7 Global Cloud Recognition Engines (Hugging Face Space + Vercel Failover)
-  const HUGGINGFACE_BACKEND_URL = 'https://mohammed-ashraf-shaik-sonicam.hf.space';
-  const VERCEL_BACKEND_URL = 'https://anything-to-audio-am.vercel.app';
-  const REQUEST_TIMEOUT_MS = 70000;
-
-  let activeBackend = window.SONICAM_BACKEND_URL || '';
-  let backendMode = window.SONICAM_BACKEND_URL ? 'mobile-cloud' : 'detecting';
-  let activeAbortController = null;
-  let userCancelledRequest = false;
-
   const systemBadge = document.getElementById('systemBadge');
-  const statusText = document.getElementById('statusText');
-  const pipelineEngineTag = document.getElementById('pipelineEngineTag');
+  systemBadge.addEventListener('click', SonicAPI.refresh);
+  SonicAPI.refresh();
 
-  function updateSystemStatusUI(state, label) {
-    if (statusText && label) statusText.textContent = label;
-    if (systemBadge) {
-      systemBadge.classList.remove('is-checking', 'is-offline');
-      if (state === 'checking') systemBadge.classList.add('is-checking');
-      else if (state === 'offline') systemBadge.classList.add('is-offline');
-    }
-    if (pipelineEngineTag) {
-      if (backendMode === 'same-origin') {
-        const isLocal = /^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(window.location.hostname);
-        pipelineEngineTag.textContent = isLocal ? 'Local Engine' : 'Origin Engine';
-      } else if (activeBackend === HUGGINGFACE_BACKEND_URL) {
-        pipelineEngineTag.textContent = 'HF Docker Cloud';
-      } else {
-        pipelineEngineTag.textContent = 'Vercel Cloud';
-      }
-    }
-  }
-
-  function getApiUrl(endpoint) {
-    if (activeBackend) {
-      return activeBackend.replace(/\/+$/, '') + endpoint;
-    }
-    return endpoint;
-  }
-
-  async function probeBackendHealth(baseUrl, timeoutMs = 2500) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const target = (baseUrl ? baseUrl.replace(/\/+$/, '') : '') + '/api/health';
-      const res = await fetch(target, { signal: controller.signal });
-      if (!res.ok) return false;
-      const data = await res.json().catch(() => null);
-      return Boolean(data && data.status === 'healthy');
-    } catch (_) {
-      return false;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  // Initialize Backend Router: Prefer same-origin server when hosted over HTTP(S), else Cloud Pool
-  (async function initBackendRouter() {
-    if (!navigator.onLine) {
-      updateSystemStatusUI('offline', 'Offline');
-      return;
-    }
-
-    if (window.SONICAM_BACKEND_URL) {
-      activeBackend = window.SONICAM_BACKEND_URL;
-      backendMode = 'cloud';
-      updateSystemStatusUI('ready', 'Cloud Ready');
-      return;
-    }
-
-    const isHttpOrigin = window.location.protocol === 'http:' || window.location.protocol === 'https:';
-    if (isHttpOrigin) {
-      const sameOriginOk = await probeBackendHealth('', 2500);
-      if (sameOriginOk) {
-        activeBackend = '';
-        backendMode = 'same-origin';
-        const isLocal = /^(localhost|127\.0\.0\.1|0\.0\.0\.0)$/i.test(window.location.hostname);
-        updateSystemStatusUI('ready', isLocal ? 'Local Engine Ready' : 'Engine Ready');
-        return;
-      }
-    }
-
-    // Fallback to cloud pool (check Vercel + HF in parallel, prefer healthy host)
-    backendMode = 'cloud';
-    const [hfOk, vercelOk] = await Promise.all([
-      probeBackendHealth(HUGGINGFACE_BACKEND_URL, 2500),
-      probeBackendHealth(VERCEL_BACKEND_URL, 3500),
-    ]);
-
-    if (hfOk) {
-      activeBackend = HUGGINGFACE_BACKEND_URL;
-      updateSystemStatusUI('ready', 'Cloud Ready (HF)');
-    } else if (vercelOk) {
-      activeBackend = VERCEL_BACKEND_URL;
-      updateSystemStatusUI('ready', 'Cloud Ready');
-    } else {
-      activeBackend = VERCEL_BACKEND_URL;
-      updateSystemStatusUI('offline', 'Server Unreachable');
-    }
-  })();
-
-  // Resilient Fetch with Timeout, Cancellation, and Smart Multi-Cloud Failover
-  async function fetchWithCloudFailover(endpoint, options = {}) {
-    userCancelledRequest = false;
-    activeAbortController = new AbortController();
-
-    const executeFetch = async (baseUrl) => {
-      const url = (baseUrl ? baseUrl.replace(/\/+$/, '') : '') + endpoint;
-      const timeoutId = setTimeout(() => {
-        if (activeAbortController) activeAbortController.abort('timeout');
-      }, REQUEST_TIMEOUT_MS);
-
-      try {
-        return await fetch(url, {
-          ...options,
-          signal: activeAbortController.signal,
-        });
-      } finally {
-        clearTimeout(timeoutId);
-      }
-    };
-
-    const primaryBase = activeBackend;
-    try {
-      const res = await executeFetch(primaryBase);
-      const shouldFailoverStatus =
-        res.status === 502 ||
-        res.status === 503 ||
-        res.status === 504 ||
-        res.status === 429 ||
-        (res.status === 413 && primaryBase === VERCEL_BACKEND_URL);
-
-      if (!shouldFailoverStatus || backendMode === 'same-origin') {
-        return res;
-      }
-      throw new Error(`Backend status ${res.status}`);
-    } catch (err) {
-      if (userCancelledRequest || (err.name === 'AbortError' && activeAbortController?.signal?.reason !== 'timeout')) {
-        throw new Error('Detection cancelled.');
-      }
-
-      if (backendMode === 'same-origin') {
-        if (err.name === 'AbortError') {
-          throw new Error('Request timed out while processing media. Please try a shorter clip.');
-        }
-        throw err;
-      }
-
-      const altBackend = primaryBase === HUGGINGFACE_BACKEND_URL ? VERCEL_BACKEND_URL : HUGGINGFACE_BACKEND_URL;
-      console.warn(`Primary backend (${primaryBase || 'same-origin'}) failed (${err.message}), failing over to ${altBackend}`);
-
-      // Recreate AbortController for clean failover attempt
-      activeAbortController = new AbortController();
-      const altRes = await executeFetch(altBackend);
-      if (altRes.ok) {
-        activeBackend = altBackend;
-        updateSystemStatusUI('ready', altBackend === HUGGINGFACE_BACKEND_URL ? 'Cloud Ready (HF)' : 'Cloud Ready');
-      }
-      return altRes;
-    } finally {
-      activeAbortController = null;
-    }
-  }
-
-  // Safe JSON/text error extraction
-  async function extractHttpErrorMessage(response, fallbackMsg) {
-    try {
-      const data = await response.json();
-      if (data && (data.detail || data.error || data.message)) {
-        return data.detail || data.error || data.message;
-      }
-    } catch (_) {
-      const text = await response.text().catch(() => '');
-      if (text) return text.slice(0, 220);
-    }
-    return fallbackMsg;
-  }
-
-  // Strip APK/repo badges when running inside standalone Android WebView
-  if (window.ReactNativeWebView || window.SONICAM_IS_MOBILE_APP || document.body.classList.contains('is-mobile-app')) {
-    document.body.classList.add('is-mobile-app');
-    document.querySelectorAll(
-      '#btnDirectDownloadApk, .hero-apk-badge-wrapper, .hero-apk-badge, a[href*="SonicAM"], a[href*=".apk"], a[href*="github.com"], a[href*="huggingface.co"], .footer-links, .dev-link'
-    ).forEach(el => el.remove());
+  function sendNative(data) {
+    if (!window.ReactNativeWebView) return false;
+    window.ReactNativeWebView.postMessage(JSON.stringify(data));
+    return true;
   }
 
   // Initialize Visualizer
@@ -229,13 +53,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const pipelineHeading = document.getElementById('pipelineHeading');
   const pipelineElapsed = document.getElementById('pipelineElapsed');
   const btnCancelPipeline = document.getElementById('btnCancelPipeline');
-  const stepCards = [
-    document.getElementById('step1'),
-    document.getElementById('step2'),
-    document.getElementById('step3'),
-    document.getElementById('step4'),
-  ];
-
   // Result Showcase Elements
   const resultSection = document.getElementById('resultSection');
   const resultBackdropGlow = document.getElementById('resultBackdropGlow');
@@ -308,19 +125,16 @@ document.addEventListener('DOMContentLoaded', () => {
   let selectedFile = null;
   let pipelineTimerInterval = null;
   let pipelineStartTime = 0;
-  let mediaRecorder = null;
-  let recordedChunks = [];
-  let isRecording = false;
-  let isStartingMic = false;
-  let micTimerInterval = null;
-  let micStream = null;
+  let activeJob = null;
+  let recording = null;
+  const detectButtons = document.querySelectorAll('#btnDetectUrl, #btnDetectFile, #btnPasteUrl, .sample-tag, #btnClearFile');
   let activeFallbackHint = null;
   let historyItems = loadHistoryFromStorage();
 
   function loadHistoryFromStorage() {
     try {
       const parsed = JSON.parse(localStorage.getItem('sonic_history') || '[]');
-      return Array.isArray(parsed) ? parsed : [];
+      return Array.isArray(parsed) ? parsed.filter(item => item && typeof item.title === 'string' && typeof item.artist === 'string').slice(0, 25) : [];
     } catch (_) {
       return [];
     }
@@ -384,7 +198,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const targetPane = document.getElementById(btn.getAttribute('data-target'));
       if (targetPane) targetPane.classList.add('active');
 
-      if (isRecording) stopMicRecording();
+      if (targetPane && targetPane.id !== 'tabMic') discardRecording();
     });
   });
 
@@ -472,16 +286,20 @@ document.addEventListener('DOMContentLoaded', () => {
     { name: 'Direct Media Stream', match: /\.(?:mp4|webm|mov|m4v|mkv|avi|mp3|wav|m4a|flac|ogg|opus|aac)(?:\?|$)/i, domain: 'direct' },
   ];
 
+  for (const platform of PLATFORMS_MAP) {
+    platform.host = new RegExp('(?:^|\\.)(?:' + platform.match.source + ')$', 'i');
+  }
+
   function detectPlatformFromInput(val) {
-    if (!val || val.trim().length < 2) return null;
-    const clean = val.trim();
+    if (!val || !val.trim()) return null;
+    const { url } = SonicAPI.parseInput(val);
+    if (!url) return { name: 'Song or artist', isSearch: true };
     for (const p of PLATFORMS_MAP) {
-      if (p.match.test(clean)) return { ...p, isSearch: false };
+      if (p.domain === 'direct') {
+        if (p.match.test(url.pathname)) return p;
+      } else if (p.host.test(url.hostname)) return p;
     }
-    if (/^https?:\/\//i.test(clean) || /^(?:www\.|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:\/.*)?$)/i.test(clean)) {
-      return { name: 'Website / HTML5 Media Link', domain: 'web', isSearch: false };
-    }
-    return { name: 'Song / Artist Query', domain: null, isSearch: true };
+    return { name: 'Web link', domain: 'web' };
   }
 
   function updatePlatformDetectionUI() {
@@ -491,17 +309,19 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const plat = detectPlatformFromInput(val);
+    platformDetectedPill.parentElement.classList.toggle('hidden', !plat);
+    document.querySelector('#btnDetectUrl .btn-text').textContent = plat && plat.isSearch ? 'Search for song' : 'Identify song';
     platChips.forEach(c => c.classList.remove('active-detected'));
 
     if (plat && platformDetectedPill && detectedPlatformName && detectedPlatformStatus) {
       if (plat.isSearch) {
         platformDetectedPill.classList.add('is-search-mode');
-        detectedPlatformName.textContent = `Catalog Search Mode: "${val.trim().slice(0, 36)}"`;
-        detectedPlatformStatus.textContent = 'Direct Lookup';
+        detectedPlatformName.textContent = 'Song or artist';
+        detectedPlatformStatus.textContent = 'Search';
       } else {
         platformDetectedPill.classList.remove('is-search-mode');
-        detectedPlatformName.textContent = `Detected: ${plat.name}`;
-        detectedPlatformStatus.textContent = 'Supported ✓';
+        detectedPlatformName.textContent = plat.name;
+        detectedPlatformStatus.textContent = 'Link';
       }
       platformDetectedPill.classList.remove('hidden');
 
@@ -529,28 +349,27 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  if (btnPasteUrl) {
-    btnPasteUrl.addEventListener('click', async () => {
-      try {
-        if (!navigator.clipboard || !navigator.clipboard.readText) {
-          throw new Error('Clipboard API unavailable');
-        }
-        const text = await navigator.clipboard.readText();
-        if (text && text.trim()) {
-          urlInput.value = text.trim();
-          updatePlatformDetectionUI();
-          showToast('Pasted! Identifying song...');
-          submitUrlRecognition();
-        } else {
-          showToast('Clipboard is empty');
-        }
-      } catch (err) {
-        console.warn('Could not read clipboard:', err);
-        showToast('Tip: Tap & paste link into the box');
-        urlInput.focus();
-      }
-    });
+  function pasteInput(text) {
+    if (activeJob || recording) return;
+    urlInput.value = (text || '').trim();
+    updatePlatformDetectionUI();
+    if (urlInput.value) submitUrlRecognition();
+    else {
+      urlInput.focus();
+      showToast('Copy a link or song title, then tap Paste.');
+    }
   }
+
+  window.addEventListener('sonicam-paste', event => pasteInput(event.detail));
+  btnPasteUrl.addEventListener('click', async () => {
+    if (sendNative({ type: 'PASTE' })) return;
+    try {
+      pasteInput(await navigator.clipboard.readText());
+    } catch (_) {
+      showToast('Long press the input to paste a link or title.');
+      urlInput.focus();
+    }
+  });
 
   platTabs.forEach(tab => {
     tab.addEventListener('click', () => {
@@ -593,101 +412,38 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  async function submitUrlRecognition() {
+  function submitUrlRecognition() {
     const raw = urlInput.value.trim();
     if (!raw) {
       showToast('Paste a link or enter a song title first');
       urlInput.focus();
       return;
     }
-
-    const match = raw.match(/https?:\/\/[^\s<>"')\]]+/i);
-    let url = match ? match[0].replace(/[.,;:]+$/, '') : raw;
-
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      if (/^(?:www\.|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:\/.*)?$)/i.test(url)) {
-        url = 'https://' + url;
-      }
-    }
-    urlInput.value = url;
+    const { url, query } = SonicAPI.parseInput(raw);
+    const value = url ? url.href : query;
+    urlInput.value = value;
     updatePlatformDetectionUI();
-
-    // Direct Song Title / Artist Search Query (non-URL)
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      startPipeline('Searching global music catalog...');
-      advancePipelineStep(1, 'Matching track titles and artists...');
+    urlInput.blur();
+    runDetection(url ? 'Opening media link…' : 'Searching for your song…', async signal => {
+      setProgress(url ? 'Checking the link for music…' : 'Matching song titles and artists…');
       try {
-        const response = await fetchWithCloudFailover('/api/recognize/url', {
+        return await SonicAPI.recognize('/api/recognize/url', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: raw }),
-        });
-        advancePipelineStep(3, 'Formatting song metadata...');
-        if (!response.ok) {
-          const msg = await extractHttpErrorMessage(response, `Catalog search returned ${response.status}.`);
-          throw new Error(msg);
+          body: JSON.stringify({ url: value }),
+        }, signal);
+      } catch (error) {
+        SonicAPI.checkCancelled(signal);
+        if (!navigator.onLine || (!error.retry && error.status !== 422)) throw error;
+        setProgress('Checking catalog information…');
+        if (!url) return lookupCatalog(value, signal);
+        if (/(^|\.)(youtube\.com|youtu\.be)$/i.test(url.hostname)) {
+          const result = await lookupYouTube(url, signal);
+          if (result) return result;
         }
-        const data = await response.json();
-        stopPipeline();
-        renderResult(data);
-      } catch (err) {
-        if (err.message === 'Detection cancelled.') return;
-        try {
-          await resolveAndRenderFallbackSong({ title: raw });
-          stopPipeline();
-        } catch (fbErr) {
-          stopPipeline();
-          renderError(fbErr.message);
-        }
+        throw error;
       }
-      return;
-    }
-
-    startPipeline('Opening link & analyzing audio...');
-    advancePipelineStep(0, 'Opening media link & checking stream...');
-
-    try {
-      advancePipelineStep(1, 'Extracting 44.1kHz audio snippet...');
-
-      const response = await fetchWithCloudFailover('/api/recognize/url', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url }),
-      });
-
-      advancePipelineStep(2, 'Scanning acoustic landmark fingerprints...');
-
-      if (!response.ok) {
-        const msg = await extractHttpErrorMessage(response, `Server returned status ${response.status} while analyzing link.`);
-        throw new Error(msg);
-      }
-
-      advancePipelineStep(3, 'Delivering song result...');
-      const data = await response.json();
-
-      stopPipeline();
-      renderResult(data);
-    } catch (err) {
-      if (err.message === 'Detection cancelled.') return;
-      console.warn('Backend link analysis note:', err.message);
-      const isYouTube = /youtube\.com|youtu\.be/i.test(url);
-      if (isYouTube && /youtube|bot|restricted|422|503|failed to fetch/i.test(err.message)) {
-        advancePipelineStep(2, 'Resolving YouTube video via client network fallback...');
-        try {
-          const clientData = await resolveYouTubeInBrowser(url);
-          if (clientData) {
-            advancePipelineStep(3, 'Delivering song result...');
-            stopPipeline();
-            renderResult(clientData);
-            return;
-          }
-        } catch (clientErr) {
-          console.warn('Client fallback failed:', clientErr);
-        }
-      }
-      stopPipeline();
-      renderError(err.message);
-    }
+    });
   }
 
   urlForm.addEventListener('submit', (e) => {
@@ -703,8 +459,9 @@ document.addEventListener('DOMContentLoaded', () => {
     fileInput.click();
   });
 
-  dropzone.addEventListener('click', () => {
-    if (!selectedFile) fileInput.click();
+  dropzone.addEventListener('click', e => {
+    if (e.target === fileInput) return;
+    if (!selectedFile && !activeJob) fileInput.click();
   });
 
   dropzone.addEventListener('dragover', (e) => {
@@ -731,6 +488,10 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   function handleFileSelected(file) {
+    if (activeJob) return;
+    fileInput.value = '';
+    if (!file.size) return showToast('That file is empty. Choose a different one.');
+    if (file.size > 100 * 1024 * 1024) return showToast('Choose a file up to 100 MB.');
     selectedFile = file;
     selectedFileName.textContent = file.name;
     selectedFileSize.textContent = formatBytes(file.size);
@@ -812,8 +573,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let audioCtx = null;
     try {
       audioCtx = new AudioContextClass();
-      const sliceBuffer = await file.slice(0, Math.min(file.size, 50 * 1024 * 1024)).arrayBuffer();
-      const audioBuffer = await audioCtx.decodeAudioData(sliceBuffer);
+      const audioBuffer = await audioCtx.decodeAudioData(await file.arrayBuffer());
       const wavBlob = audioBufferToWavBlob(audioBuffer, maxDuration);
       const cleanName = (file.name || 'media_audio').replace(/\.[^/.]+$/, '') + '.wav';
       return new File([wavBlob], cleanName, { type: 'audio/wav' });
@@ -827,207 +587,181 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  btnDetectFile.addEventListener('click', async () => {
-    if (!selectedFile) return;
-
-    startPipeline('Analyzing and preparing media file...');
-    advancePipelineStep(0);
-
-    let fileToUpload = selectedFile;
-    const ext = selectedFile.name.includes('.') ? selectedFile.name.split('.').pop().toLowerCase() : '';
-    const isVideo = (selectedFile.type && selectedFile.type.startsWith('video/')) ||
-      ['mp4', 'mov', 'webm', 'mkv', 'avi', 'flv', 'wmv', 'm4v', '3gp', 'ts'].includes(ext);
-
-    // Only pre-extract in browser when targeting serverless cloud limits or large video containers
-    if (backendMode !== 'same-origin' && (isVideo || selectedFile.size > 4 * 1024 * 1024)) {
-      advancePipelineStep(0, 'Demuxing compact audio snippet in browser...');
-      try {
-        const extractedAudio = await extractAudioSnippetFromMedia(selectedFile, 24);
-        if (extractedAudio && extractedAudio.size > 1000 && extractedAudio.size < 4.2 * 1024 * 1024) {
-          fileToUpload = extractedAudio;
+  btnDetectFile.addEventListener('click', () => {
+    const file = selectedFile;
+    if (!file) return;
+    runDetection('Preparing your file…', async signal => {
+      let upload = file;
+      const video = file.type.startsWith('video/') || /\.(mp4|mkv|mov|avi|webm|3gp|flv|m4v|wmv|ts|mts|m2ts)$/i.test(file.name);
+      if (SonicAPI.cloud && (video || file.size > 4 * 1024 * 1024)) {
+        setProgress('Extracting an audio clip on this device…');
+        let clip;
+        if (window.sonicamAudioClip) {
+          try { clip = await window.sonicamAudioClip(file, signal); }
+          catch (_) { SonicAPI.checkCancelled(signal); }
         }
-      } catch (e) {
-        console.warn('Client-side video demuxer skipped:', e);
-      }
-    }
-
-    const formData = new FormData();
-    formData.append('file', fileToUpload);
-
-    try {
-      advancePipelineStep(1, 'Processing 44.1kHz audio stream with FFmpeg...');
-
-      const response = await fetchWithCloudFailover('/api/recognize/file', {
-        method: 'POST',
-        body: formData,
-      });
-
-      advancePipelineStep(2, 'Scanning multi-window acoustic landmarks...');
-
-      if (!response.ok) {
-        if (response.status === 413) {
-          throw new Error(`This media file (${formatBytes(selectedFile.size)}) exceeds the cloud payload limit (4.5MB). Tip: Run locally or upload a shorter clip.`);
+        // Avoid decoding long movies or truncated MP4 containers in Web Audio.
+        if (!clip && file.size <= 10 * 1024 * 1024 && !signal.aborted) {
+          clip = await extractAudioSnippetFromMedia(file, 24);
         }
-        const errMessage = await extractHttpErrorMessage(response, `Error analyzing media file (Status ${response.status}).`);
-        throw new Error(errMessage);
+        SonicAPI.checkCancelled(signal);
+        if (clip && clip.size > 1000) upload = clip;
       }
-
-      advancePipelineStep(3, 'Querying global music catalog...');
-      const data = await response.json();
-
-      stopPipeline();
-      renderResult(data);
-    } catch (err) {
-      if (err.message === 'Detection cancelled.') return;
-      stopPipeline();
-      renderError(err.message);
-    }
+      const body = new FormData();
+      const ext = {
+        'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/aac': 'aac',
+        'audio/x-wav': 'wav', 'audio/wav': 'wav', 'audio/webm': 'webm', 'audio/flac': 'flac',
+        'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov', 'video/3gpp': '3gp',
+      }[upload.type];
+      const name = ext && !/\.\w{2,5}$/.test(upload.name) ? 'media.' + ext : upload.name;
+      body.append('file', upload, name);
+      setProgress('Identifying music in ' + formatBytes(upload.size) + '…');
+      return SonicAPI.recognize('/api/recognize/file', { method: 'POST', body }, signal, upload.size);
+    });
   });
 
   // ==========================================
   // Live Microphone Capture
   // ==========================================
-  btnRecordMic.addEventListener('click', () => {
-    if (!isRecording) {
-      startMicRecording();
-    } else {
-      stopMicRecording();
-    }
-  });
+  function setBusy() {
+    detectButtons.forEach(btn => { btn.disabled = Boolean(recording || activeJob); });
+    btnRecordMic.disabled = Boolean(activeJob || (recording && !recording.started));
+  }
+
+  function releaseMic(session, message = 'Tap the microphone to listen') {
+    clearInterval(session.timer);
+    if (session.stream) session.stream.getTracks().forEach(track => track.stop());
+    if (recording !== session) return;
+    recording = null;
+    visualizer.disconnectStream();
+    visualizer.setMode('idle');
+    btnRecordMic.classList.remove('recording');
+    btnRecordMic.setAttribute('aria-label', 'Start listening');
+    micRadarBox.classList.remove('recording');
+    micTimer.classList.add('hidden');
+    micStatusText.textContent = message;
+    setBusy();
+  }
+
+  function discardRecording() {
+    const session = recording;
+    if (!session) return;
+    // A tab change, Back or switching apps must never submit a partial clip.
+    releaseMic(session, 'Recording cancelled. Tap to try again.');
+    if (session.recorder && session.recorder.state === 'recording') session.recorder.stop();
+  }
+
+  function finishRecording() {
+    const session = recording;
+    if (!session || !session.recorder || session.recorder.state !== 'recording') return;
+    clearInterval(session.timer);
+    btnRecordMic.disabled = true;
+    session.submit = true;
+    session.recorder.stop();
+  }
 
   async function startMicRecording() {
-    if (isRecording || isStartingMic) return;
-    isStartingMic = true;
-
+    if (recording || activeJob) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) {
+      micStatusText.textContent = 'Recording needs HTTPS and a current WebView or browser. Try uploading a recording.';
+      return;
+    }
+    audioPreviewElement.pause();
+    const session = { chunks: [] };
+    recording = session;
+    micStatusText.textContent = 'Waiting for microphone access…';
+    setBusy();
     try {
-      if (window.ReactNativeWebView) {
-        try {
-          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'REQUEST_MIC_PERMISSION' }));
-        } catch (_) {}
+      // react-native-webview handles Android's permission request as part of
+      // getUserMedia. A second, independent permission prompt races that one.
+      session.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (recording !== session || document.hidden) {
+        releaseMic(session);
+        return;
       }
-
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error('Microphone capture requires a secure HTTPS or localhost connection.');
-      }
-
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      visualizer.connectStream(micStream);
-
-      isRecording = true;
+      const mimeType = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/aac']
+        .find(type => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(type));
+      const recorder = new MediaRecorder(session.stream, mimeType ? { mimeType } : {});
+      session.recorder = recorder;
+      recorder.ondataavailable = e => {
+        if (e.data && e.data.size) session.chunks.push(e.data);
+      };
+      recorder.onerror = () => releaseMic(session, 'Recording failed. Tap the microphone to try again.');
+      recorder.onstop = () => {
+        if (recording !== session) return;
+        if (!session.submit) return releaseMic(session, 'Recording interrupted. Tap to try again.');
+        const blob = new Blob(session.chunks, { type: recorder.mimeType || mimeType || 'audio/webm' });
+        if (blob.size < 500 || Date.now() - session.started < 2000) {
+          return releaseMic(session, 'Too short. Record at least 2 seconds of music.');
+        }
+        releaseMic(session);
+        runDetection('Checking the recording…', signal => {
+          const body = new FormData();
+          const ext = (blob.type.match(/mp4|ogg|wav|aac/i) || ['webm'])[0];
+          body.append('audio_blob', blob, 'ambient_mic.' + ext);
+          setProgress('Listening for a match…');
+          return SonicAPI.recognize('/api/recognize/mic', { method: 'POST', body }, signal, blob.size);
+        });
+      };
+      recorder.start(500);
+      session.started = Date.now();
+      setBusy();
+      visualizer.connectStream(session.stream);
       btnRecordMic.classList.add('recording');
+      btnRecordMic.setAttribute('aria-label', 'Stop and identify song');
       micRadarBox.classList.add('recording');
-      micStatusText.textContent = 'Listening to ambient audio (15s)... Click mic again to detect early.';
-      micStatusText.style.color = 'var(--neon-cyan)';
+      micStatusText.textContent = 'Listening… Tap again to identify early.';
       micTimer.classList.remove('hidden');
-
-      recordedChunks = [];
-      let options = {};
-      if (typeof MediaRecorder !== 'undefined') {
-        for (const candidate of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/aac']) {
-          if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(candidate)) {
-            options = { mimeType: candidate };
-            break;
-          }
-        }
-      }
-      mediaRecorder = new MediaRecorder(micStream, options);
-
-      mediaRecorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) recordedChunks.push(e.data);
-      };
-
-      mediaRecorder.onstop = async () => {
-        if (micStream) {
-          micStream.getTracks().forEach(track => track.stop());
-          micStream = null;
-        }
-        visualizer.disconnectStream();
-
-        const audioBlob = new Blob(recordedChunks, { type: (mediaRecorder && mediaRecorder.mimeType) || 'audio/webm' });
-        if (audioBlob.size < 500) {
-          micStatusText.textContent = 'Recording too short — please capture at least 2–3 seconds of music.';
-          micStatusText.style.color = '#fbbf24';
-          return;
-        }
-        await uploadMicBlob(audioBlob);
-      };
-
-      mediaRecorder.start(500);
-
-      let remaining = 15;
-      micTimer.textContent = `00:${remaining < 10 ? '0' : ''}${remaining}`;
-      clearInterval(micTimerInterval);
-      micTimerInterval = setInterval(() => {
-        remaining -= 1;
-        micTimer.textContent = `00:${remaining < 10 ? '0' : ''}${remaining}`;
-        if (remaining <= 0) {
-          clearInterval(micTimerInterval);
-          if (isRecording) stopMicRecording();
-        }
-      }, 1000);
-    } catch (err) {
-      console.error('Microphone access error:', err);
-      micStatusText.textContent = err.message && err.message.includes('HTTPS')
-        ? err.message
-        : 'Microphone access denied or unavailable. Please grant microphone permission in browser/device settings.';
-      micStatusText.style.color = '#f87171';
-    } finally {
-      isStartingMic = false;
+      micTimer.textContent = '00:15';
+      session.timer = setInterval(() => {
+        const left = Math.max(0, 15 - Math.floor((Date.now() - session.started) / 1000));
+        micTimer.textContent = '00:' + String(left).padStart(2, '0');
+        if (!left) finishRecording();
+      }, 250);
+    } catch (error) {
+      releaseMic(session, error.name === 'NotAllowedError'
+        ? 'Microphone blocked. Allow microphone access in settings, then tap again.'
+        : 'Can’t start recording. Close other apps using the microphone or upload a recording.');
     }
   }
 
-  function stopMicRecording() {
-    if (!isRecording) return;
-    isRecording = false;
-    clearInterval(micTimerInterval);
-    btnRecordMic.classList.remove('recording');
-    micRadarBox.classList.remove('recording');
-    micStatusText.textContent = 'Processing ambient recording...';
-    micTimer.classList.add('hidden');
+  btnRecordMic.addEventListener('click', () => recording ? finishRecording() : startMicRecording());
 
-    if (mediaRecorder && mediaRecorder.state !== 'inactive') {
-      mediaRecorder.stop();
-    }
+  function onBackground() {
+    audioPreviewElement.pause();
+    discardRecording();
   }
 
-  async function uploadMicBlob(blob) {
-    startPipeline('Ingesting ambient microphone recording...');
-    advancePipelineStep(0);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) onBackground(); });
+  window.addEventListener('pagehide', onBackground);
+  window.addEventListener('sonicam-background', onBackground);
 
-    const formData = new FormData();
-    const mime = (blob.type || 'audio/webm').toLowerCase();
-    const ext = mime.includes('mp4') ? 'mp4' : (mime.includes('ogg') ? 'ogg' : (mime.includes('wav') ? 'wav' : 'webm'));
-    formData.append('audio_blob', blob, `ambient_mic.${ext}`);
-
+  async function runDetection(message, task) {
+    if (activeJob || recording) return;
+    const job = new AbortController();
+    activeJob = job;
+    setBusy();
+    startPipeline(message);
     try {
-      advancePipelineStep(1, 'FFmpeg normalizing ambient capture...');
-
-      const response = await fetchWithCloudFailover('/api/recognize/mic', {
-        method: 'POST',
-        body: formData,
-      });
-
-      advancePipelineStep(2, 'Fingerprinting acoustic spectrogram...');
-
-      if (!response.ok) {
-        const msg = await extractHttpErrorMessage(response, 'Error recognizing microphone recording.');
-        throw new Error(msg);
-      }
-
-      advancePipelineStep(3, 'Cross-referencing music catalogs...');
-      const data = await response.json();
-
-      stopPipeline();
-      renderResult(data);
+      const data = await task(job.signal);
+      if (activeJob === job) renderResult(data);
     } catch (err) {
-      if (err.message === 'Detection cancelled.') return;
-      stopPipeline();
-      renderError(err.message);
+      if (activeJob === job) renderError(err.message);
+    } finally {
+      if (activeJob === job) stopPipeline();
     }
+  }
+
+  function cancelDetection() {
+    if (!activeJob) return;
+    activeJob.abort();
+    stopPipeline();
+    if (systemBadge.classList.contains('is-checking')) SonicAPI.refresh();
+    showToast('Detection cancelled');
   }
 
   // ==========================================
-  // Pipeline Stepper Logic
+  // Recognition progress
   // ==========================================
   function startPipeline(initialMsg) {
     audioPreviewElement.pause();
@@ -1039,13 +773,11 @@ document.addEventListener('DOMContentLoaded', () => {
     notFoundSection.classList.add('hidden');
     visualizer.setMode('analyzing');
 
-    pipelineSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    pipelineSection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
-    pipelineHeading.textContent = initialMsg || 'Processing Audio...';
+    setProgress(initialMsg);
     pipelineStartTime = Date.now();
     pipelineElapsed.textContent = '0.0s';
-
-    stepCards.forEach(c => c.classList.remove('active', 'completed'));
 
     clearInterval(pipelineTimerInterval);
     pipelineTimerInterval = setInterval(() => {
@@ -1054,46 +786,19 @@ document.addEventListener('DOMContentLoaded', () => {
     }, 100);
   }
 
-  function advancePipelineStep(stepIndex, msg) {
-    if (msg) pipelineHeading.textContent = msg;
-    stepCards.forEach((c, idx) => {
-      if (idx < stepIndex) {
-        c.classList.remove('active');
-        c.classList.add('completed');
-      } else if (idx === stepIndex) {
-        c.classList.add('active');
-        c.classList.remove('completed');
-      } else {
-        c.classList.remove('active', 'completed');
-      }
-    });
+  function setProgress(message) {
+    pipelineHeading.textContent = message;
   }
 
-  function stopPipeline(immediate = false) {
+  function stopPipeline() {
+    activeJob = null;
+    setBusy();
     clearInterval(pipelineTimerInterval);
-    if (visualizer.mode === 'analyzing') {
-      visualizer.setMode('idle');
-    }
-    if (immediate) {
-      pipelineSection.classList.add('hidden');
-      return;
-    }
-    stepCards.forEach(c => c.classList.add('completed'));
-    setTimeout(() => {
-      pipelineSection.classList.add('hidden');
-    }, 350);
+    pipelineSection.classList.add('hidden');
+    if (visualizer.mode === 'analyzing') visualizer.setMode('idle');
   }
 
-  if (btnCancelPipeline) {
-    btnCancelPipeline.addEventListener('click', () => {
-      userCancelledRequest = true;
-      if (activeAbortController) {
-        activeAbortController.abort('user-cancel');
-      }
-      stopPipeline(true);
-      showToast('Detection cancelled');
-    });
-  }
+  btnCancelPipeline.addEventListener('click', cancelDetection);
 
   // ==========================================
   // Render Result Showcase
@@ -1105,16 +810,26 @@ document.addEventListener('DOMContentLoaded', () => {
     return null;
   }
 
-  async function renderResult(data, options = {}) {
+  function renderResult(data, options = {}) {
     const { preserveHistoryOrder = false } = options;
 
+    if (!data || data.success === false) {
+      renderError(data && (data.message || data.error));
+      return;
+    }
     if (!data.matched || !data.song) {
       renderNotFound(data);
       return;
     }
 
     const song = data.song;
-    const matchSource = data.match_source || song.match_source || 'acoustic_fingerprint';
+    // Earlier servers sometimes fingerprinted a catalog preview of the suggested
+    // track. That does not establish that the original video contains this song.
+    const fromPreview = data.source_info && data.source_info.fallback_song;
+    const matchSource = fromPreview ? 'catalog_lookup' : (data.match_source || song.match_source);
+
+    document.getElementById('matchStatusText').textContent =
+      matchSource === 'acoustic_fingerprint' ? 'Audio match' : 'Suggested song';
 
     // Stop any prior preview playback cleanly
     audioPreviewElement.pause();
@@ -1122,7 +837,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const fallbackArt = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231a120c'/><text x='50%' y='50%' font-size='64' text-anchor='middle' dominant-baseline='middle' fill='%23e5a950'>🎵</text></svg>";
     albumCoverImg.src = song.cover_art || fallbackArt;
-    albumCoverImg.onerror = () => { albumCoverImg.src = fallbackArt; };
+    albumCoverImg.onerror = () => { albumCoverImg.onerror = null; albumCoverImg.src = fallbackArt; };
 
     resultBackdropGlow.style.background = song.cover_art
       ? 'radial-gradient(circle, rgba(229, 169, 80, 0.28) 0%, transparent 70%)'
@@ -1165,7 +880,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Setup Preview Audio Player (never auto-animates visualizer until Play starts)
-    if (song.preview_url) {
+    if (song.preview_url && /^https:\/\//i.test(song.preview_url)) {
       previewPlayerBox.classList.remove('hidden');
       audioPreviewElement.loop = false;
       if (btnLoopAudio) btnLoopAudio.classList.remove('active');
@@ -1175,7 +890,8 @@ document.addEventListener('DOMContentLoaded', () => {
       visualizer.connectAudioElement(audioPreviewElement);
     } else {
       previewPlayerBox.classList.add('hidden');
-      audioPreviewElement.src = '';
+      audioPreviewElement.removeAttribute('src');
+      audioPreviewElement.load();
       resetPlayerUI();
     }
 
@@ -1191,7 +907,7 @@ document.addEventListener('DOMContentLoaded', () => {
       linkShazam.classList.add('hidden');
     }
 
-    if (song.lyrics && song.lyrics.length > 0) {
+    if (Array.isArray(song.lyrics) && song.lyrics.length > 0) {
       lyricsAccordion.classList.remove('hidden');
       lyricsText.textContent = song.lyrics.join('\n');
       lyricsContent.classList.add('hidden');
@@ -1213,222 +929,52 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  // Client-side YouTube metadata fallback when cloud datacenter IPs hit bot verification
-  async function resolveYouTubeInBrowser(url) {
-    let rawTitle = '';
-    let author = '';
-    let thumbnail = '';
-
-    const vidMatch = url.match(/(?:v=|\/shorts\/|youtu\.be\/|\/v\/|embed\/|live\/)([a-zA-Z0-9_-]{11})/i);
-    const vidId = vidMatch ? vidMatch[1] : null;
-    const canonicalUrl = vidId ? `https://www.youtube.com/watch?v=${vidId}` : url;
-    if (vidId) {
-      thumbnail = `https://i.ytimg.com/vi/${vidId}/hqdefault.jpg`;
-    }
-
-    for (const endpoint of [
-      `https://noembed.com/embed?url=${encodeURIComponent(canonicalUrl)}`,
-      `https://www.youtube.com/oembed?url=${encodeURIComponent(canonicalUrl)}&format=json`,
-    ]) {
-      if (rawTitle) break;
+  // Some links only expose a title. A catalog suggestion is never an audio match.
+  async function lookupYouTube(url, signal) {
+    const id = url.searchParams.get('v') || url.pathname.split('/').filter(Boolean).pop();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(id || '')) return null;
+    const canonical = encodeURIComponent('https://www.youtube.com/watch?v=' + id);
+    for (const endpoint of ['https://www.youtube.com/oembed?format=json&url=', 'https://noembed.com/embed?url=']) {
       try {
-        const resp = await fetch(endpoint);
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data.title) {
-            rawTitle = data.title;
-            author = data.author_name || '';
-            if (data.thumbnail_url) thumbnail = data.thumbnail_url;
-          }
-        }
-      } catch (_) {}
-    }
-
-    if (!rawTitle) return null;
-
-    let cleanTitle = rawTitle.replace(/#\w+/g, '').replace(/\[.*?\]|\(.*?\)/g, '');
-    const noises = [
-      'Official Music Video', 'Official Video', 'Music Video', 'Official Audio',
-      'Lyric Video', 'Lyrics', '4K Remaster', 'Remastered', 'Visualizer',
-      'Full Song', 'Audio', 'Video', 'HQ', 'HD', '4K', 'Shorts', 'Short', 'Topic',
-      'Tutorial', 'How To Make', 'For Free', 'Voice Watermark', 'Watermark', 'Viral',
-    ];
-    noises.forEach(n => {
-      cleanTitle = cleanTitle.replace(new RegExp(`\\b${n}\\b`, 'gi'), '');
-    });
-    cleanTitle = cleanTitle.replace(/["'#]/g, '').replace(/\s{2,}/g, ' ').trim();
-
-    const candidates = [];
-    const socialNoiseRe = /^(?:spotlight|tiktok|instagram(?:\s+reels?)?|youtube\s+shorts?|snapchat|posted\s+.*|\d+(?:\.\d+)?[kmb]?\s+(?:likes?|views?|comments?|shares?).*)$/i;
-    const parts = rawTitle
-      .split(/\s*[-—:|]\s*/)
-      .map(s => {
-        let seg = s.replace(/#\w+/g, '').replace(/@[\w.-]+/g, '').replace(/\[.*?\]|\(.*?\)/g, '');
-        noises.forEach(n => { seg = seg.replace(new RegExp(`\\b${n}\\b`, 'gi'), ''); });
-        return seg.replace(/["'#]/g, '').replace(/\s{2,}/g, ' ').trim();
-      })
-      .filter(s => s.length >= 2 && !socialNoiseRe.test(s) && !/\b\d+(?:\.\d+)?[kmb]?\s+(?:likes?|comments?|shares?)\b/i.test(s));
-    if (parts.length >= 2) {
-      const sortedParts = [...parts].sort((a, b) => a.length - b.length);
-      sortedParts.forEach(p => candidates.push(p));
-      candidates.push(`${parts[0]} ${parts[1]}`, `${parts[1]} ${parts[0]}`);
-    }
-    if (cleanTitle) {
-      const flatClean = cleanTitle.replace(/[|]/g, ' ').replace(/\s{2,}/g, ' ').trim();
-      if (author && !flatClean.toLowerCase().includes(author.toLowerCase()) && !/channel|records|production|official|vevo/i.test(author)) {
-        candidates.push(`${flatClean} ${author}`.trim());
+        const info = await SonicAPI.requestJSON(endpoint + canonical, {}, signal, 5000);
+        if (!info.title) continue;
+        const title = info.title.replace(/#\S+|\[.*?\]|\(.*?\)/g, '')
+          .replace(/\b(official|music video|lyrics?|video|audio|shorts|4k|hd)\b/gi, '').trim();
+        if (title.length < 2) return null;
+        return await lookupCatalog(title, signal);
+      } catch (_) {
+        SonicAPI.checkCancelled(signal);
       }
-      candidates.push(flatClean);
     }
-
-    let matchedSong = null;
-    for (const q of candidates) {
-      if (!q || q.length < 2) continue;
-      try {
-        const itResp = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=1`);
-        if (itResp.ok) {
-          const itJson = await itResp.json();
-          if (itJson.resultCount > 0) {
-            const item = itJson.results[0];
-            const tName = item.trackName || cleanTitle;
-            const aName = item.artistName || author || 'Music Artist';
-            const qEnc = encodeURIComponent(`${tName} ${aName}`);
-            matchedSong = {
-              title: tName,
-              artist: aName,
-              album: item.collectionName || 'Single Release',
-              label: 'Music Catalog',
-              release_year: item.releaseDate ? item.releaseDate.slice(0, 4) : null,
-              genre: item.primaryGenreName || 'Music',
-              cover_art: item.artworkUrl100 ? item.artworkUrl100.replace('100x100bb', '600x600bb') : thumbnail,
-              preview_url: item.previewUrl || null,
-              lyrics: [],
-              has_lyrics: false,
-              offset_seconds: null,
-              match_source: 'catalog_lookup',
-              links: {
-                spotify: `https://open.spotify.com/search/${qEnc}`,
-                apple_music: item.trackViewUrl || `https://music.apple.com/us/search?term=${qEnc}`,
-                youtube_music: `https://music.youtube.com/search?q=${qEnc}`,
-              },
-            };
-            break;
-          }
-        }
-      } catch (_) {}
-    }
-
-    if (!matchedSong) return null;
-
-    return {
-      success: true,
-      matched: true,
-      match_source: 'catalog_lookup',
-      song: matchedSong,
-      source_info: {
-        source_title: rawTitle,
-        source_uploader: author,
-        source_thumbnail: thumbnail,
-        webpage_url: url,
-      },
-    };
+    return null;
   }
 
-  async function resolveAndRenderFallbackSong(hint, sourceInfo) {
-    const rawTitle = (hint && hint.title) || '';
-    if (!rawTitle || /^https?:\/\//i.test(rawTitle.trim())) {
-      renderNotFound({
-        matched: false,
-        message: 'No commercial song recognized from this audio segment. Ensure the audio contains clear music rather than speech or silence.',
-        source_info: sourceInfo || {},
-      });
-      return;
-    }
-
-    const rawArtist = hint.artist && hint.artist !== 'Unknown' && hint.artist !== 'Unknown Artist' ? hint.artist : '';
-    const thumbnail = hint.thumbnail || (sourceInfo && sourceInfo.source_thumbnail) || '';
-
-    let cleanTitle = rawTitle.replace(/\[.*?\]|\(.*?\)/g, '');
-    const noises = [
-      'Official Music Video', 'Official Video', 'Music Video', 'Official Audio',
-      'Lyric Video', 'Lyrics', '4K Remaster', 'Remastered', 'Visualizer',
-      'HD', '4K', 'Full Song', 'Audio', 'Video', 'HQ',
-    ];
-    noises.forEach(n => {
-      cleanTitle = cleanTitle.replace(new RegExp(`\\b${n}\\b`, 'gi'), '');
-    });
-    cleanTitle = cleanTitle.replace(/["'|#]/g, '').replace(/\s{2,}/g, ' ').trim();
-
-    if (/^https?:\/\//i.test(cleanTitle) || cleanTitle.length < 2) {
-      renderNotFound({
-        matched: false,
-        message: 'No commercial song recognized from this audio segment.',
-        source_info: sourceInfo || {},
-      });
-      return;
-    }
-
-    const candidates = [];
-    if (rawArtist && !cleanTitle.toLowerCase().includes(rawArtist.toLowerCase())) {
-      candidates.push(`${cleanTitle} ${rawArtist}`.trim());
-    }
-    candidates.push(cleanTitle);
-
-    let matchedSong = null;
-    for (const q of candidates) {
-      if (!q || q.length < 2) continue;
-      try {
-        const resp = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=1`);
-        if (resp.ok) {
-          const resJson = await resp.json();
-          if (resJson.resultCount > 0) {
-            const item = resJson.results[0];
-            const tName = item.trackName || cleanTitle;
-            const aName = item.artistName || rawArtist || 'Music Artist';
-            const qEnc = encodeURIComponent(`${tName} ${aName}`);
-            matchedSong = {
-              title: tName,
-              artist: aName,
-              album: item.collectionName || 'Single Release',
-              label: 'Music Catalog',
-              release_year: item.releaseDate ? item.releaseDate.slice(0, 4) : null,
-              genre: item.primaryGenreName || 'Music',
-              cover_art: item.artworkUrl100 ? item.artworkUrl100.replace('100x100bb', '600x600bb') : thumbnail,
-              preview_url: item.previewUrl || null,
-              lyrics: [],
-              has_lyrics: false,
-              offset_seconds: null,
-              match_source: 'catalog_lookup',
-              links: {
-                spotify: `https://open.spotify.com/search/${qEnc}`,
-                apple_music: item.trackViewUrl || `https://music.apple.com/us/search?term=${qEnc}`,
-                youtube_music: `https://music.youtube.com/search?q=${qEnc}`,
-              },
-            };
-            break;
-          }
-        }
-      } catch (e) {
-        console.warn('Client-side iTunes lookup note:', e);
+  async function lookupCatalog(title, signal) {
+    const url = 'https://itunes.apple.com/search?entity=song&limit=5&term=' + encodeURIComponent(title);
+    const response = await SonicAPI.requestJSON(url, {}, signal);
+    const tokens = text => String(text).normalize('NFC').toLowerCase().split(/[\s.,/()—&:|"-]+/).filter(Boolean);
+    const terms = new Set(tokens(title));
+    let best = null;
+    let bestScore = 0;
+    for (const item of response.results || []) {
+      if (!item.trackName || !item.artistName) continue;
+      const target = new Set(tokens(item.trackName + ' ' + item.artistName));
+      const score = [...terms].filter(term => target.has(term)).length;
+      if (score >= Math.ceil(terms.size * 0.6) && score > bestScore) {
+        bestScore = score;
+        best = item;
       }
     }
-
-    if (!matchedSong) {
-      renderNotFound({
-        matched: false,
-        message: 'No matching release found in the global music catalog for that query.',
-        source_info: sourceInfo || {},
-      });
-      return;
-    }
-
-    renderResult({
-      success: true,
-      matched: true,
-      match_source: 'catalog_lookup',
-      song: matchedSong,
-      source_info: sourceInfo || {},
-    });
+    if (!best) return { matched: false, message: 'No matching release found. Try the song title and artist together.' };
+    return {
+      success: true, matched: true, match_source: 'catalog_lookup',
+      song: {
+        title: best.trackName, artist: best.artistName, album: best.collectionName,
+        release_year: (best.releaseDate || '').slice(0, 4), genre: best.primaryGenreName,
+        cover_art: (best.artworkUrl100 || '').replace('100x100bb', '600x600bb'),
+        preview_url: best.previewUrl, links: { apple_music: best.trackViewUrl },
+      },
+    };
   }
 
   function renderNotFound(data) {
@@ -1436,6 +982,7 @@ document.addEventListener('DOMContentLoaded', () => {
     coverArtContainer.classList.remove('playing');
     resetPlayerUI();
 
+    document.querySelector('.notfound-title').textContent = data.failure ? 'Couldn’t finish' : 'No match found';
     notFoundSection.classList.remove('hidden');
     resultSection.classList.add('hidden');
     notFoundMessage.textContent =
@@ -1456,26 +1003,18 @@ document.addEventListener('DOMContentLoaded', () => {
     notFoundSection.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
-  if (btnSearchFallbackHint) {
-    btnSearchFallbackHint.addEventListener('click', async () => {
-      if (!activeFallbackHint) return;
-      startPipeline('Searching catalog for embedded file tag...');
-      advancePipelineStep(2, 'Querying global music catalog...');
-      await resolveAndRenderFallbackSong(activeFallbackHint, {});
-      stopPipeline();
-    });
-  }
+  btnSearchFallbackHint.addEventListener('click', () => {
+    if (!activeFallbackHint) return;
+    const { title, artist } = activeFallbackHint;
+    const query = artist && !/^(Unknown|Unknown Artist|Detected Video Text)$/i.test(artist)
+      ? title + ' ' + artist : title;
+    runDetection('Searching the catalog…', signal => lookupCatalog(query, signal));
+  });
 
-  function renderError(errMsg) {
-    let displayMsg = errMsg || 'An unexpected error occurred while analyzing the audio.';
-    if (displayMsg.includes('Failed to fetch') || displayMsg.includes('NetworkError') || displayMsg.includes('Load failed')) {
-      displayMsg = 'Unable to reach the SonicAM backend. Make sure the server is running or check your internet connection.';
-    } else if (/bot|cookies|sign in/i.test(displayMsg)) {
-      displayMsg = 'YouTube restricted direct cloud extraction for this link. Tip: Upload the video file directly or play it with the Live Ambient Mic!';
-    }
+  function renderError(message) {
     renderNotFound({
-      matched: false,
-      message: displayMsg,
+      failure: true, matched: false,
+      message: String(message || 'Something went wrong. Please try again.'),
     });
   }
 
@@ -1483,10 +1022,9 @@ document.addEventListener('DOMContentLoaded', () => {
   // Audio Preview Player Controls
   // ==========================================
   btnPlayPreview.addEventListener('click', () => {
-    if (!audioPreviewElement.src) return;
+    if (!audioPreviewElement.getAttribute('src') || recording || activeJob) return;
     if (audioPreviewElement.paused) {
       audioPreviewElement.volume = 1.0;
-      audioPreviewElement.muted = false;
       audioPreviewElement.play().catch(err => {
         console.warn('Audio play error:', err);
         showToast('Audio preview could not be played in this browser');
@@ -1527,9 +1065,12 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   audioPreviewElement.addEventListener('error', () => {
+    if (!audioPreviewElement.getAttribute('src')) return;
     resetPlayerUI();
     coverArtContainer.classList.remove('playing');
-    visualizer.setMode('idle');
+    previewPlayerBox.classList.add('hidden');
+    if (!activeJob && !recording) visualizer.setMode('idle');
+    showToast('Preview unavailable. Open a music service below to listen.');
   });
 
   progressBarContainer.addEventListener('click', (e) => {
@@ -1591,15 +1132,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  window.addEventListener('online', () => {
-    updateSystemStatusUI('ready', backendMode === 'same-origin' ? 'Engine Ready' : 'Cloud Ready');
-    showToast('🌐 Internet connection restored');
-  });
-
-  window.addEventListener('offline', () => {
-    updateSystemStatusUI('offline', 'Offline');
-    showToast('⚠️ No internet connection detected');
-  });
+  window.addEventListener('online', SonicAPI.refresh);
+  window.addEventListener('offline', SonicAPI.refresh);
 
   btnIdentifyAnother.addEventListener('click', () => {
     audioPreviewElement.pause();
@@ -1608,7 +1142,7 @@ document.addEventListener('DOMContentLoaded', () => {
     visualizer.setMode('idle');
     resultSection.classList.add('hidden');
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    if (urlInput) urlInput.focus();
+    if (document.getElementById('tabLink').classList.contains('active')) urlInput.focus();
   });
 
   if (btnShareSong) {
@@ -1625,6 +1159,7 @@ document.addEventListener('DOMContentLoaded', () => {
         url: link,
       };
 
+      if (sendNative({ type: 'SHARE', message: shareData.text + ' ' + link })) return;
       if (navigator.share) {
         try {
           await navigator.share(shareData);
@@ -1668,6 +1203,8 @@ document.addEventListener('DOMContentLoaded', () => {
   function saveToHistory(song) {
     historyItems = historyItems.filter(item => !(item.title === song.title && item.artist === song.artist));
     historyItems.unshift({
+      offset_seconds: song.offset_seconds,
+      lyrics: Array.isArray(song.lyrics) ? song.lyrics.slice(0, 300) : [],
       title: song.title,
       artist: song.artist,
       album: song.album,
@@ -1726,7 +1263,7 @@ document.addEventListener('DOMContentLoaded', () => {
       img.className = 'history-thumb';
       img.alt = 'art';
       img.src = item.cover_art || fallbackThumb;
-      img.onerror = () => { img.src = fallbackThumb; };
+      img.onerror = () => { img.onerror = null; img.src = fallbackThumb; };
 
       const details = document.createElement('div');
       details.className = 'history-details';
@@ -1795,6 +1332,8 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   btnOpenHistory.addEventListener('click', () => {
+    if (activeJob) return showToast('Cancel the current search to open history.');
+    discardRecording();
     historyDrawer.classList.remove('hidden');
     drawerBackdrop.classList.remove('hidden');
   });
@@ -1816,6 +1355,18 @@ document.addEventListener('DOMContentLoaded', () => {
     updateHistoryUI();
     showToast('History cleared');
   });
+
+  window.sonicamBack = () => {
+    if (!historyDrawer.classList.contains('hidden')) closeHistoryDrawer();
+    else if (recording) discardRecording();
+    else if (activeJob) cancelDetection();
+    else if (!resultSection.classList.contains('hidden')) btnIdentifyAnother.click();
+    else if (!notFoundSection.classList.contains('hidden')) btnRetryNotFound.click();
+    else if (platformHubCard.classList.contains('open')) btnTogglePlatforms.click();
+    else if (!document.getElementById('tabLink').classList.contains('active')) document.getElementById('tabLinkBtn').click();
+    else return false;
+    return true;
+  };
 
   // Keyboard shortcuts (Esc closes drawer, Ctrl/Cmd+K focuses URL input)
   document.addEventListener('keydown', (e) => {

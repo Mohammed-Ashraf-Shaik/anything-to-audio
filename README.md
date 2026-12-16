@@ -8,342 +8,71 @@ app_port: 7860
 pinned: false
 ---
 
-# ☕ SonicAM — Universal Audio & Song Recognition Engine (v1.2.5)
+# SonicAM
 
-<div align="center">
+Identify music from a recording, a file or a public link. You can also search by title and artist.
 
-[![Download SonicAM APK (Universal)](https://img.shields.io/badge/⬇️%20DOWNLOAD%20APK-SonicAM%20v1.2.5%20(Universal)-e5a950?style=for-the-badge&logo=android&logoColor=black)](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk)
-[![Live Web Engine (Vercel)](https://img.shields.io/badge/🌐%20LIVE%20WEBSITE-SonicAM%20Cloud%20Engine-009688?style=for-the-badge&logo=vercel&logoColor=white)](https://anything-to-audio-am.vercel.app/)
-[![Hugging Face Space](https://img.shields.io/badge/🤗%20Hugging%20Face-SonicAM%20Space-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black)](https://huggingface.co/spaces/Mohammed-Ashraf-Shaik/SONICAM)
-[![Support & Issues](https://img.shields.io/badge/💬%20SUPPORT-GitHub%20Issues-8c4a22?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/issues)
-[![Compatibility](https://img.shields.io/badge/Compatibility-All%20Android%20Phones%20%26%20Tablets%20(7.0%20to%2015+)-d97706?style=for-the-badge&logo=googleplay&logoColor=white)](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases)
-[![GitHub Actions CI](https://img.shields.io/badge/📦%20GitHub%20Actions-Latest%20APK%20Build-8c4a22?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/actions/workflows/build-apk.yml)
+[Open the website](https://anything-to-audio-am.vercel.app/) · [Published Android releases](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases) · [Report a problem](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/issues)
 
-> 🚀 **Universal APK v1.2.5 (Phones + Tablets)**: Works natively across all existing Android smartphones, phablets, foldables, and tablets (`Android 7.0 Nougat` to `Android 15+`). Features universal CPU binary support (`arm64-v8a`, `armeabi-v7a`, `x86_64`) — 100% free direct installation with no Google Play Store account required. Pre-bundled standalone build: opens immediately with zero Metro development server errors.
+## Using the Android preview
 
-</div>
+Version 1.3.0 preview installs alongside SonicAM as **SonicAM Preview**. Each has its own history. The interface is bundled with the app. Recognition needs an internet connection and a working server. Tap the status indicator at the top to check the connection again.
 
----
+- **Link or search** accepts a public URL, shared text containing a link, or a song and artist. Private, restricted and expired links can fail. Try a clip you have permission to use.
+- **Upload** accepts audio and video up to 100 MB. Common formats include MP3, WAV, M4A, FLAC, MP4, MOV and WebM. On Android, SonicAM tries to extract up to 45 seconds of audio from compatible videos and large files on your device. For unsupported codecs, sending the original file may require the larger upload server. If it is unavailable, try a clip under 4 MB.
+- **Mic** requests access when you start listening. Play a clear part of the song, then tap again to submit. Switching tabs or leaving the app during recording discards the recording. If Android has blocked access, allow the microphone under the app's permissions. For browser recording, use HTTPS or localhost.
 
-> **Extract, detect, and identify any song in seconds from social media links, video containers, raw audio tracks, or live ambient microphone — styled in an ultra-premium roasted coffee, mocha & warm caramel aesthetic.**
+An **Audio match** comes from fingerprinting. A **Suggested song** can come from the title, tags, search or other metadata. No service can identify every recording. Background conversations, remixes and very short clips can reduce accuracy.
 
-![Version 1.2.5](https://img.shields.io/badge/Release-v1.2.5-brightgreen?style=for-the-badge)
-![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776AB?style=for-the-badge&logo=python&logoColor=white)
-![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=for-the-badge&logo=fastapi&logoColor=white)
-![Shazam Landmark](https://img.shields.io/badge/Shazam-Acoustic%20AI-0088ff?style=for-the-badge&logo=apple&logoColor=white)
-![yt-dlp](https://img.shields.io/badge/yt--dlp-Universal%20Extractor-red?style=for-the-badge)
-![FFmpeg 7.1](https://img.shields.io/badge/FFmpeg-7.1%20Normalizer-007808?style=for-the-badge&logo=ffmpeg&logoColor=white)
-![React Native](https://img.shields.io/badge/React%20Native-Expo%2052-61DAFB?style=for-the-badge&logo=react&logoColor=black)
-![License: MIT](https://img.shields.io/badge/License-MIT-cyan.svg?style=for-the-badge)
+## Data handling
 
----
+Searches, links, selected media or extracted clips and submitted microphone recordings are sent to the recognition service. The hosted app can retry on the other configured server. Recognition and enrichment use external music services. Recent results are stored locally and can be cleared from History. Only upload content you are comfortable sharing with those services.
 
-## 🌟 Executive Overview
+## Run the server
 
-**SonicAM** is an advanced, full-stack song recognition engine engineered to solve real-world music identification challenges without relying on paid APIs or restrictive monthly quotas.
+Use Python 3.12, FFmpeg and ffprobe. Install Tesseract for optional video text recognition. From the repository root, run
 
-Whether you have an **Instagram Reel, YouTube Short, TikTok clip, Twitter/X video, recorded video file, background audio track, or live music playing in a room**, SonicAM demuxes the media, extracts acoustic landmark fingerprints, and cross-references them with a global catalog of over **100+ million commercial songs in 1–2 seconds**.
-
----
-
-## 🚀 Key Features
-
-### 1. 🔗 Universal Social Link Detective (`yt-dlp`)
-- Paste URLs directly from **YouTube, YouTube Shorts, TikTok, Instagram Reels, Twitter/X, SoundCloud, Facebook Watch, Vimeo**, or direct MP4/MP3 media streams.
-- **Direct Song Search**: If you type a song name or lyrics query directly into the input bar instead of a link, SonicAM automatically resolves and matches the track against the global catalog.
-- **Smart Stream Slicing**: Slices only the initial 30–45s of audio on the fly directly from remote media streams — no multi-gigabyte video downloads required.
-
-### 2. 📁 Multi-Container Drag & Drop (`FFmpeg 7.1`)
-- Drag and drop any video container (`MP4`, `MKV`, `MOV`, `AVI`, `WEBM`, `FLV`, `3GP`, `WMV`) or audio file (`MP3`, `WAV`, `FLAC`, `M4A`, `OGG`, `AAC`, `OPUS`).
-- Demuxes the audio stream and normalizes it to pristine **44.1kHz 16-bit stereo PCM WAV** for acoustic analysis.
-
-### 3. 🎙️ 15-Second Ambient Live Microphone Radar
-- Captures ambient audio through your browser or phone microphone with an animated radial pulse radar.
-- **Feedback-Free Audio Isolation**: The microphone stream is strictly analyzed for spectrum visualization and never routed back into speakers, completely eliminating acoustic feedback shrieks.
-- Supports early stop detection if you want to query before the 15-second timer completes.
-
-### 4. 🧠 Shazam Neural Landmark Fingerprinting (`shazamio`)
-- Uses reverse-engineered acoustic landmark hashing to match against Apple Music & Shazam's database.
-- **Zero API Keys Required**: Operates out-of-the-box without subscriptions or billing accounts.
-- **Rich Metadata Extracted**:
-  - Track Title & Artist Name
-  - Album, Record Label & Release Year
-  - High-Resolution Cover Art (HQ)
-  - 30-second High-Bitrate Audio Preview Stream
-  - Synchronized Song Lyrics (when available)
-  - Instant 1-Click Links to **Spotify, Apple Music, YouTube Music, and Shazam**
-
-### 5. ☕ Luxurious Roasted Coffee & Caramel Aesthetic
-- Handcrafted with warm espresso, dark mocha, roasted hazelnut, and golden caramel gradients.
-- Includes a live HTML5 Canvas oscilloscope & frequency visualizer responding in real-time.
-- Session History Drawer to store and export recent detections.
-
-### 6. 📱 Truly Standalone Mobile App (Android & iOS)
-- Built with **React Native (Expo SDK 52)** with a hybrid WebView client architecture.
-- Bundles complete offline HTML, CSS, and JS assets directly into the APK via `mobile/build_bundle.py`.
-- **Zero Metro Server Dependency**: Pre-bundled with Hermes bytecode and configured with developer support disabled (`getUseDeveloperSupport() = false`) so the APK opens immediately without looking for `localhost:8081`.
-
-### 7. 🤖 Automated GitHub Actions Android APK Builder
-- Continuous integration pipeline automatically compiles the universal signed Android APK (`SonicAM.apk`) on every push to `mobile/**` or `frontend/**`, pruning legacy releases so only the latest version remains published:
-  - **`SonicAM.apk`** (Universal Signed Release APK)
-- Automatically verifies that `index.android.bundle` is physically packaged inside `SonicAM.apk` before publishing to GitHub Releases.
-
----
-
-## 🏗️ Architecture & Data Pipeline
-
-```mermaid
-graph TD
-    subgraph Clients [Clients & Endpoints]
-        Web[Web Browser - Desktop & Mobile]
-        App[SonicAM Mobile App - Standalone APK]
-        API_Callers[External REST API Callers]
-    end
-
-    subgraph Server [FastAPI Async Processing Pipeline]
-        Router[FastAPI API Router]
-        StreamDemux[yt-dlp Smart Remote Stream Slicer]
-        Normalizer[FFmpeg 44.1kHz PCM WAV Transcoder]
-        Fingerprint[Shazamio Landmark Hash Extractor]
-    end
-
-    subgraph KnowledgeBase [Global Catalog & Streaming Hub]
-        ShazamCatalog[(100M+ Song Audio Hashes)]
-        MusicHub[Streaming Links - Spotify / Apple / YouTube Music]
-    end
-
-    Web --> Router
-    App --> Router
-    API_Callers --> Router
-
-    Router -->|Web/Social URL| StreamDemux
-    Router -->|Video/Audio File| Normalizer
-    Router -->|Mic WebM Blob| Normalizer
-
-    StreamDemux -->|Audio Slice| Normalizer
-    Normalizer -->|44.1kHz WAV| Fingerprint
-    Fingerprint -->|Acoustic Landmark Hashes| ShazamCatalog
-    ShazamCatalog --> MusicHub
-    MusicHub --> Router
-    Router -->|JSON Metadata| Web
-    Router -->|JSON Metadata| App
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 7860
 ```
 
----
+Open [the local app](http://127.0.0.1:7860/) or check [server health](http://127.0.0.1:7860/api/health). Docker deployments also listen on port 7860 by default. The website uses its own origin. The Android backend origin is set in `mobile/build_bundle.py`.
 
-## 📁 Repository Structure
+## Test
 
-```
-anything-to-audio/
-├── .github/
-│   └── workflows/
-│       ├── build-apk.yml         # GitHub Actions automated Android APK builder & release CI
-│       └── sync-hf.yml           # Automated synchronization to Hugging Face Spaces
-├── backend/
-│   ├── __init__.py
-│   ├── config.py                 # Paths, temp directories, serverless /tmp handlers & FFmpeg discovery
-│   ├── main.py                   # FastAPI REST application, endpoints & CORS
-│   ├── media_processor.py        # yt-dlp streaming, format validation & FFmpeg normalization
-│   └── recognizer.py             # Shazamio acoustic landmark fingerprinting & search fallback
-├── frontend/
-│   ├── assets/                   # App icons, logos & branding
-│   ├── css/
-│   │   └── styles.css            # Roasted coffee, mocha & caramel design system
-│   ├── js/
-│   │   ├── app.js                # Frontend state, API orchestration, audio recording & UI handlers
-│   │   └── visualizer.js         # HTML5 Canvas oscilloscope & frequency visualizer
-│   └── index.html                # Semantic single-page responsive application
-├── mobile/
-│   ├── assets/                   # App icons, splash screens, adaptive icons & bundled_html.js
-│   ├── App.js                    # Native React Native container with permissions & safe area handling
-│   ├── app.json                  # Expo SDK 52 configuration
-│   ├── build_bundle.py           # Inlines frontend into self-contained JS bundle for offline APK
-│   ├── eas.json                  # EAS build profiles
-│   ├── index.js                  # Entry point for native bundle
-│   ├── package.json              # React Native dependencies
-│   └── sonicam-release.keystore  # Production signing keystore
-├── Dockerfile                    # Containerization for Hugging Face Spaces & Docker hosts
-├── pyproject.toml                # Project metadata & Vercel entrypoint (v1.2.5)
-├── render.yaml                   # Blueprint for Render cloud hosting
-├── requirements.txt              # Production Python package dependencies
-└── README.md                     # System documentation
+Use Node.js 22 and the Python environment above. The mobile tests use Chromium, simulated recording devices, mock HTTP responses and locally generated media.
+
+```sh
+python -m pip install httpx playwright
+python -m unittest discover -s tests
+npm ci --prefix mobile --legacy-peer-deps
+python mobile/build_bundle.py
+python -m playwright install --with-deps chromium
+python tests/mobile_smoke.py -v
 ```
 
----
+## Build an Android preview
 
-## ⚡ Quick Start (Local Development)
+Install JDK 17 and the Android SDK. After installing the mobile dependencies, run the following in a clean checkout. Expo regenerates the native Android project, so keep customizations in the Expo configuration.
 
-### 1. Clone the Repository
-```bash
-git clone https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio.git
-cd anything-to-audio
-```
-
-### 2. Set Up Python Virtual Environment
-```bash
-# Create virtual environment
-python -m venv .venv
-
-# Activate virtual environment
-# On Windows (PowerShell):
-.\.venv\Scripts\Activate.ps1
-# On Linux / macOS:
-source .venv/bin/activate
-
-# Install dependencies
-pip install -r requirements.txt
-```
-
-### 3. Ensure FFmpeg is Available
-Make sure `ffmpeg` is installed and accessible in your system `PATH`:
-- **Windows**: `winget install Gyan.FFmpeg` or download from [ffmpeg.org](https://ffmpeg.org/download.html).
-- **macOS**: `brew install ffmpeg`
-- **Linux (Ubuntu/Debian)**: `sudo apt update && sudo apt install ffmpeg`
-
-### 4. Start the Development Server
-```bash
-python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
-```
-Open your browser and navigate to: **`http://127.0.0.1:8000`**
-
----
-
-## 📡 REST API Reference
-
-### 1. System Health & Diagnostics
-```http
-GET /api/health
-```
-**Response:**
-```json
-{
-  "status": "healthy",
-  "version": "1.2.5",
-  "service": "SonicAM Recognition Engine",
-  "ffmpeg_configured": true,
-  "ffmpeg_path": "C:\\ffmpeg\\bin\\ffmpeg.exe",
-  "temp_directory": "D:\\anything-to-audio\\temp_media",
-  "allowed_formats": ["3gp", "aac", "avi", "flac", "flv", "m4a", "mkv", "mov", "mp3", "mp4", "ogg", "opus", "wav", "webm", "wmv"]
-}
-```
-
----
-
-### 2. Recognize from Web / Social URL or Song Title
-```http
-POST /api/recognize/url
-Content-Type: application/json
-
-{
-  "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-}
-```
-
----
-
-### 3. Recognize from Uploaded File
-```http
-POST /api/recognize/file
-Content-Type: multipart/form-data
-
-file: <binary_file_payload (e.g. video.mp4 or audio.mp3)>
-```
-
----
-
-### 4. Recognize from Live Microphone Capture
-```http
-POST /api/recognize/mic
-Content-Type: multipart/form-data
-
-audio_blob: <binary_audio_payload (e.g. mic_capture.webm)>
-```
-
----
-
-### Standard Recognition Success Response
-```json
-{
-  "success": true,
-  "matched": true,
-  "song": {
-    "title": "Never Gonna Give You Up",
-    "artist": "Rick Astley",
-    "album": "Whenever You Need Somebody",
-    "label": "RCA Records",
-    "release_year": "1987",
-    "genre": "Pop",
-    "cover_art": "https://is1-ssl.mzstatic.com/image/thumb/...",
-    "preview_url": "https://audio-ssl.itunes.apple.com/...",
-    "has_lyrics": true,
-    "lyrics": [
-      "We're no strangers to love",
-      "You know the rules and so do I",
-      "A full commitment's what I'm thinking of",
-      "You wouldn't get this from any other guy"
-    ],
-    "offset_seconds": 12.4,
-    "links": {
-      "shazam": "https://www.shazam.com/track/...",
-      "spotify": "https://open.spotify.com/search/Never%20Gonna%20Give%20You%20Up%20Rick%20Astley",
-      "apple_music": "https://music.apple.com/us/search?term=Never%20Gonna%20Give%20You%20Up%20Rick%20Astley",
-      "youtube_music": "https://music.youtube.com/search?q=Never%20Gonna%20Give%20You%20Up%20Rick%20Astley"
-    }
-  },
-  "source_info": {
-    "source_title": "Rick Astley - Never Gonna Give You Up (Official Music Video)"
-  }
-}
-```
-
----
-
-## 📱 Mobile App (Android & iOS)
-
-The repository contains a native cross-platform mobile client in `mobile/`:
-
-### Running the Mobile App Locally
-```bash
+```sh
 cd mobile
-npm install
-npx expo start
+export SONICAM_VARIANT=preview
+python3 build_bundle.py
+npx expo prebuild --platform android --clean --no-install
+cd android
+NODE_ENV=production ./gradlew :app:assembleRelease -Pexpo.useLegacyPackaging=true
 ```
-- Press **`a`** to launch on an Android emulator or connected device.
-- Press **`i`** to launch on an iOS simulator.
-- Scan the interactive QR code with **Expo Go** on your physical phone.
 
-### Compiling Standalone Android APK (CI/CD)
-The project includes a GitHub Actions workflow (`.github/workflows/build-apk.yml`) that builds the standalone APK and keeps only the latest release:
-1. Go to your repository on GitHub.
-2. Click the **Actions** tab.
-3. Select **Build Android APK** in the left sidebar.
-4. Click **Run workflow** → select `release` (or `debug`) → click **Run workflow**.
-5. Once the build completes (~5–8 minutes), download the single generated **`SonicAM.apk`** directly from the latest release page or workflow artifacts.
+The standalone test APK is written to `mobile/android/app/build/outputs/apk/release/app-release.apk`. Rebuild the HTML bundle whenever the frontend changes. Check microphone permissions, file picking, backgrounding, cancellation and network recovery on the target phone before release.
 
----
+The **Build Android APK** workflow creates preview artifacts for pull requests. Publishing requires manually running it on main with **publish** enabled. Configure GitHub Actions secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_STORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Keep signing material outside the repository. Before publishing, replace any previously exposed signing material and plan the upgrade path for existing installations.
 
-## ☁️ Cloud Deployment
+## Credits
 
-### Deploying to Hugging Face Spaces (Docker)
-SonicAM runs live on Hugging Face Spaces:
-- URL: [https://mohammed-ashraf-shaik-sonicam.hf.space](https://mohammed-ashraf-shaik-sonicam.hf.space)
-- Space: [https://huggingface.co/spaces/Mohammed-Ashraf-Shaik/SONICAM](https://huggingface.co/spaces/Mohammed-Ashraf-Shaik/SONICAM)
+Developed by [Mohammad Ashraf Shaik](https://github.com/Mohammed-Ashraf-Shaik). SonicAM uses [Shazamio](https://github.com/dotX12/Shazamio), [yt-dlp](https://github.com/yt-dlp/yt-dlp) and FFmpeg. The mobile bundle includes unmodified [Mediabunny 1.66.8 source](https://www.npmjs.com/package/mediabunny/v/1.66.8) distributed under the [Mozilla Public License 2.0](https://www.mozilla.org/MPL/2.0/).
 
-### Deploying to Vercel (Serverless)
-The repository includes `pyproject.toml` preconfigured for Vercel's Python runtime:
-```toml
-[tool.vercel]
-entrypoint = "backend.main:app"
-```
-The application dynamically routes temporary media processing to `/tmp` in serverless environments.
-
-### Deploying to Render
-A `render.yaml` blueprint is included for 1-click Docker web service deployment.
-
----
-
-## 📄 License & Credits
-
-- **License**: [MIT License](LICENSE)
-- **Developed by**: [Mohammad Ashraf Shaik](https://github.com/Mohammed-Ashraf-Shaik)
-- **Acoustic Core**: Powered by [Shazamio](https://github.com/dotX12/Shazamio) & [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+SonicAM is licensed under the MIT License.

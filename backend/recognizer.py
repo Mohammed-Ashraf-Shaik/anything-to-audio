@@ -1,15 +1,15 @@
 import os
 import re
 import asyncio
-import unicodedata
+import math
 import urllib.parse
 import logging
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 
 # Import config first so FFmpeg is on PATH before pydub / shazamio initialize
-from backend.config import FFMPEG_PATH, SHAZAM_TIMEOUT_SECONDS
-from backend.media_processor import MediaProcessor, _clean_video_title, _split_ranked_title_segments
+from backend.config import SHAZAM_TIMEOUT_SECONDS
+from backend.media_processor import MediaProcessor, _clean_video_title, _split_ranked_title_segments, catalog_tokens
 from shazamio import Shazam
 
 logger = logging.getLogger("SonicAM.Recognizer")
@@ -27,8 +27,8 @@ def _extract_provider_links(hub: Dict[str, Any], search_query: str) -> Dict[str,
     spotify_url = None
     apple_music_url = None
 
-    for opt in hub.get("options", []):
-        for act in opt.get("actions", []):
+    for opt in hub.get("options") or []:
+        for act in opt.get("actions") or []:
             act_type = act.get("type", "")
             uri = act.get("uri") or ""
             if act_type == "applemusicopen" and uri and ("/album/" in uri or "/song/" in uri):
@@ -36,9 +36,9 @@ def _extract_provider_links(hub: Dict[str, Any], search_query: str) -> Dict[str,
             elif "spotify" in uri.lower() and uri.startswith("http"):
                 spotify_url = uri
 
-    for prov in hub.get("providers", []):
+    for prov in hub.get("providers") or []:
         prov_type = (prov.get("type") or "").lower()
-        for act in prov.get("actions", []):
+        for act in prov.get("actions") or []:
             uri = act.get("uri") or ""
             if not uri:
                 continue
@@ -62,10 +62,13 @@ class SongRecognizer:
 
     async def _recognize_single_window(self, audio_path: Path) -> Dict[str, Any]:
         """Run bounded-timeout Shazam recognition on a single audio file."""
-        return await asyncio.wait_for(
+        result = await asyncio.wait_for(
             self.shazam.recognize(str(audio_path)),
             timeout=SHAZAM_TIMEOUT_SECONDS,
         )
+        if not isinstance(result, dict):
+            raise RuntimeError("No recognition response")
+        return result
 
     async def recognize_audio_file(
         self,
@@ -150,7 +153,7 @@ class SongRecognizer:
                 resolved = await self.resolve_song_from_metadata(source_info, allow_filename_guess=False)
                 if resolved:
                     return resolved
-            return self._build_error_response(f"Recognition engine error: {str(e)}", source_info)
+            return self._build_error_response("Music recognition is temporarily unavailable. Please try again.", source_info)
 
         track = recognition_result.get("track")
         matches = recognition_result.get("matches", [])
@@ -165,17 +168,17 @@ class SongRecognizer:
 
         # Parse verified acoustic match details
         title = track.get("title", "Unknown Title")
-        artist = track.get("subtitle", "Unknown Artist")
+        artist = track.get("subtitle") or "Unknown Artist"
 
-        images = track.get("images", {})
+        images = track.get("images") or {}
         cover_art = images.get("coverarthq") or images.get("coverart") or images.get("background")
         if not cover_art and source_info and source_info.get("source_thumbnail"):
             cover_art = source_info.get("source_thumbnail")
 
         preview_url = None
-        hub = track.get("hub", {})
-        for action in hub.get("actions", []):
-            if action.get("type") == "uri" and action.get("uri"):
+        hub = track.get("hub") or {}
+        for action in hub.get("actions") or []:
+            if action.get("type") == "uri" and (action.get("uri") or "").startswith("https://"):
                 preview_url = action.get("uri")
                 break
 
@@ -184,11 +187,11 @@ class SongRecognizer:
         release_year = None
         lyrics_lines: List[str] = []
 
-        for sec in track.get("sections", []):
+        for sec in track.get("sections") or []:
             sec_type = sec.get("type")
             if sec_type == "SONG":
-                for item in sec.get("metadata", []):
-                    title_name = item.get("title", "").lower()
+                for item in sec.get("metadata") or []:
+                    title_name = (item.get("title") or "").lower()
                     text_val = item.get("text", "")
                     if "album" in title_name:
                         album = text_val
@@ -197,7 +200,8 @@ class SongRecognizer:
                     elif "released" in title_name:
                         release_year = text_val
             elif sec_type == "LYRICS":
-                lyrics_lines = sec.get("text", [])
+                lines = sec.get("text") or []
+                lyrics_lines = lines.splitlines() if isinstance(lines, str) else [line for line in lines if isinstance(line, str)]
 
         genres_data = track.get("genres") or {}
         genre = genres_data.get("primary") or "Music"
@@ -215,7 +219,9 @@ class SongRecognizer:
         )
         if needs_enrichment and title and title != "Unknown Title":
             try:
-                cat_hit = await MediaProcessor.search_catalog_by_candidates([f"{title} {artist}".strip()])
+                cat_hit = await asyncio.wait_for(
+                    MediaProcessor.search_catalog_by_candidates([f"{title} {artist}".strip()]), timeout=4
+                )
                 if cat_hit and self._is_matching_catalog_enrichment(title, artist, cat_hit):
                     preview_url = preview_url or cat_hit.get("preview_url")
                     if album == "Unknown Album" and cat_hit.get("album"):
@@ -229,11 +235,12 @@ class SongRecognizer:
                 logger.debug(f"Catalog enrichment skipped: {enrich_err}")
 
         offset_seconds = None
-        if matches:
+        if matches and isinstance(matches[0], dict):
             raw_offset = matches[0].get("offset")
             if raw_offset is not None:
                 try:
-                    offset_seconds = round(float(raw_offset), 1)
+                    value = float(raw_offset)
+                    offset_seconds = round(value, 1) if math.isfinite(value) and value >= 0 else None
                 except (TypeError, ValueError):
                     offset_seconds = None
         if offset_seconds is None and matched_window_offset > 0:
@@ -269,9 +276,7 @@ class SongRecognizer:
     def _is_matching_catalog_enrichment(acoustic_title: str, acoustic_artist: str, hit: Dict[str, Any]) -> bool:
         """Verify a catalog record closely matches the Shazam-verified title and artist before enriching fields."""
         def _tokens(val: str) -> set:
-            folded = unicodedata.normalize("NFKD", val or "").encode("ascii", "ignore").decode("ascii").lower()
-            folded = re.sub(r'\([^)]*\)|\[[^\]]*\]', ' ', folded)
-            return {tok for tok in re.findall(r'[a-z0-9]+', folded) if len(tok) >= 2}
+            return catalog_tokens(re.sub(r'\([^)]*\)|\[[^\]]*\]', ' ', val or ""))
 
         t_ac = _tokens(acoustic_title)
         t_hit = _tokens(hit.get("title", ""))
@@ -326,6 +331,9 @@ class SongRecognizer:
                 raw_title = candidate_fname
 
         candidates: List[str] = []
+        # Preserve explicit searches, including numeric titles and "Artist - Title".
+        if source_info.get("query"):
+            candidates.append(source_info["query"])
         has_content_id = bool(source_info.get("source_track") and source_info.get("source_artist"))
         if has_content_id:
             candidates.append(f"{source_info['source_track']} {source_info['source_artist']}".strip())
@@ -342,7 +350,7 @@ class SongRecognizer:
                 candidates.append(cleaned_ch)
 
         # 3. Title segments (prioritizing concise song phrases over tutorial prefixes)
-        if raw_title:
+        if raw_title and not source_info.get("query"):
             clean_title = _clean_video_title(str(raw_title), keep_separators=False)
             if not re.match(r'^https?://', clean_title, re.IGNORECASE) and not GENERIC_FILENAME_RE.match(clean_title):
                 candidates.extend(_split_ranked_title_segments(str(raw_title)))
@@ -441,7 +449,8 @@ class SongRecognizer:
         return {
             "success": True,
             "matched": False,
-            "message": "No commercial song recognized from this audio segment. Ensure the audio contains clear music rather than speech or silence.",
+            "message": ("No matching release found. Try a title and artist together." if info.get("query") else
+                        "No song recognized. Try a clip where the music is clearer."),
             "fallback_track": fallback_track,
             "source_info": info,
         }

@@ -1,105 +1,64 @@
-import re
+"""Build the self-contained WebView document from the same files used on the web."""
 import base64
 import json
+import re
+import subprocess
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+MOBILE = Path(__file__).resolve().parent
+WEB = MOBILE.parent / "frontend"
+BACKEND_URL = "https://anything-to-audio-am.vercel.app"
 
-index_path = ROOT / "frontend" / "index.html"
-css_path = ROOT / "frontend" / "css" / "styles.css"
-vis_path = ROOT / "frontend" / "js" / "visualizer.js"
-app_path = ROOT / "frontend" / "js" / "app.js"
-icon_path = ROOT / "mobile" / "assets" / "icon_192.png"
-output_path = ROOT / "mobile" / "assets" / "bundled_html.js"
 
-html = index_path.read_text(encoding="utf-8")
-css = css_path.read_text(encoding="utf-8")
-vis = vis_path.read_text(encoding="utf-8")
-app_js = app_path.read_text(encoding="utf-8")
+def build_html():
+    html = (WEB / "index.html").read_text(encoding="utf-8")
+    version = json.loads((MOBILE / "app.json").read_text())["expo"]["version"]
+    icon = base64.b64encode((MOBILE / "assets/icon_192.png").read_bytes()).decode()
+    html = html.replace('"assets/icon.png"', f'"data:image/png;base64,{icon}"')
 
-icon_b64 = base64.b64encode(icon_path.read_bytes()).decode("utf-8")
-icon_data_uri = f"data:image/png;base64,{icon_b64}"
+    # No external stylesheets blocking boot in a WebView with poor connectivity.
+    html = re.sub(r'<link [^>]*href="https://fonts\.[^>]*>', '', html)
+    html = re.sub(r'<div class="hero-apk-badge-wrapper">.*?</div>', '', html, flags=re.S)
+    html = re.sub(r'<a [^>]*id="btnDirectDownloadApk"[^>]*>.*?</a>', '', html, flags=re.S)
+    html = re.sub(r'<footer class="app-footer">.*?</footer>',
+                  f'<footer class="app-footer">SonicAM {version} · Song recognition requires internet</footer>',
+                  html, flags=re.S)
 
-# 1. Inline icon data URI so assets resolve cleanly offline inside WebView
-html = html.replace('href="assets/icon.png"', f'href="{icon_data_uri}"')
-html = html.replace('src="assets/icon.png"', f'src="{icon_data_uri}"')
+    # System file chooser grants read access to just the selected document.
+    html = re.sub(r'(<input type="file"[^>]*accept=)"[^"]*"', r'\1"audio/*,video/*"', html)
+    html = html.replace("<body>", '<body class="is-mobile-app">')
+    css = (WEB / "css/styles.css").read_text(encoding="utf-8")
+    html = html.replace('<link rel="stylesheet" href="css/styles.css">', f'<style>{css}</style>')
 
-# 2. Remove web-only APK download, GitHub, and HuggingFace elements from standalone mobile APK
-html = re.sub(r'<div class="hero-apk-badge-wrapper">.*?</div>\s*', '', html, flags=re.DOTALL)
-html = re.sub(r'<a\s+[^>]*id="btnDirectDownloadApk"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
-html = re.sub(r'<a\s+[^>]*href="[^"]*SonicAM[^"]*\.apk"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
-html = re.sub(r'<a\s+[^>]*href="[^"]*\.apk"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
-html = re.sub(r'<a\s+[^>]*href="[^"]*github\.com[^"]*"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
-html = re.sub(r'<a\s+[^>]*href="[^"]*huggingface\.co[^"]*"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
-html = re.sub(r'<a\s+[^>]*href="[^"]*anything-to-audio-am\.vercel\.app[^"]*"[^>]*>.*?</a>\s*', '', html, flags=re.DOTALL)
-html = re.sub(r'<div class="footer-links">.*?</div>\s*', '', html, flags=re.DOTALL)
+    clip_js = subprocess.check_output([
+        "node", "-e",
+        """process.stdout.write(require('esbuild').buildSync({
+          entryPoints: ['audio-clip.js'], bundle: true, write: false, minify: true,
+          target: 'chrome80', format: 'iife', legalComments: 'inline',
+        }).outputFiles[0].text)""",
+    ], cwd=MOBILE, encoding="utf-8")
 
-# 3. Add standalone mobile branding in footer
-mobile_footer = """
-<div class="mobile-app-branding">
-  <div class="mobile-app-badge-pill">
-    <span class="pulse-dot"></span>
-    <span>SonicAM Mobile Pro</span>
-  </div>
-  <p class="mobile-version-tag">Professional Neural Audio Recognition Engine • v1.2.5</p>
-</div>
-"""
-html = html.replace('<footer class="app-footer">', f'<footer class="app-footer">\n{mobile_footer}')
+    # Keep the optional media parser isolated so older WebViews can still
+    # open the app, use the microphone, search and upload files.
+    bootstrap = (
+        f'<script>window.SONICAM_IS_MOBILE_APP=true;'
+        f'window.SONICAM_BACKEND_URL={json.dumps(BACKEND_URL)};</script>'
+        f'<script>{clip_js}</script>'
+    )
+    for name in ("visualizer", "recognition", "app"):
+        marker = f'<script src="js/{name}.js"></script>'
+        if html.count(marker) != 1:
+            raise ValueError(f"Missing or duplicate script: {marker}")
+        js = (WEB / f"js/{name}.js").read_text(encoding="utf-8")
+        html = html.replace(marker, (bootstrap if name == "visualizer" else "") + f'<script>{js}</script>')
+    if re.search(r'<script [^>]*src=|<link [^>]*rel="stylesheet"', html):
+        raise ValueError("External dependencies remain in the mobile bundle.")
+    return html
 
-# 4. Clean file input accept attribute for Android WebView native file picker
-html = html.replace(
-    'accept="video/*,audio/*,.mp4,.mkv,.mov,.avi,.webm,.mp3,.wav,.m4a,.flac,.ogg,.aac"',
-    'accept="audio/*,video/*"'
-)
 
-# 5. Inline CSS and mobile overrides
-mobile_css = """
-<style>
-#btnDirectDownloadApk,
-.hero-apk-badge-wrapper,
-.hero-apk-badge,
-a[href*="SonicAM"],
-a[href*=".apk"],
-.footer-link[href*="SonicAM"],
-.footer-link[href*=".apk"],
-a[href*="github.com"],
-a[href*="huggingface.co"],
-.footer-links,
-.dev-link {
-  display: none !important;
-  visibility: hidden !important;
-  height: 0 !important;
-  max-height: 0 !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  overflow: hidden !important;
-  pointer-events: none !important;
-}
-</style>
-"""
-html = html.replace('<link rel="stylesheet" href="css/styles.css">', f'<style>\n{css}\n</style>\n{mobile_css}')
-
-# 6. Mobile bootstrap script prior to app logic
-helper_script = """
-<script>
-window.SONICAM_IS_MOBILE_APP = true;
-window.SONICAM_BACKEND_URL = window.SONICAM_BACKEND_URL || 'https://anything-to-audio-am.vercel.app';
-if (document.body) {
-  document.body.classList.add('is-mobile-app');
-}
-</script>
-"""
-
-# 7. Inline JS cleanly
-html = html.replace('<script src="js/visualizer.js"></script>', '')
-html = html.replace(
-    '<script src="js/app.js"></script>',
-    f'{helper_script}\n<script>\n{vis}\n\n{app_js}\n</script>'
-)
-
-# 8. Export as JS module
-js_module = f"export const BUNDLED_HTML = {json.dumps(html)};\n"
-output_path.parent.mkdir(parents=True, exist_ok=True)
-output_path.write_text(js_module, encoding="utf-8")
-
-print(f"Bundle successfully created: {output_path} ({len(js_module)} bytes)")
+if __name__ == "__main__":
+    dest = MOBILE / "assets/bundled_html.js"
+    module = (f"export const BACKEND_URL = {json.dumps(BACKEND_URL)};\n"
+              f"export const BUNDLED_HTML = {json.dumps(build_html())};\n")
+    dest.write_text(module, encoding="utf-8")
+    print(f"Bundled {len(module):,} bytes for the WebView.")

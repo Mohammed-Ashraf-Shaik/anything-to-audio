@@ -1,255 +1,140 @@
 name: Build Android APK
 
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
-      build_type:
-        description: "Choose APK Build Type"
-        required: true
-        default: "release"
-        type: choice
-        options:
-          - release
-          - debug
-  push:
-    branches:
-      - main
-    paths:
-      - "mobile/**"
-      - "frontend/**"
-      - ".github/workflows/build-apk.yml"
+      publish:
+        description: "Sign and publish a new production release from main"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 jobs:
-  build-apk:
-    name: Build Standalone Android APK
+  test:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - name: Test API and FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          python -m pip install -r requirements.txt httpx playwright
+          python -m unittest discover -s tests
+      - name: Test bundled WebView
+        run: |
+          npm ci --prefix mobile --legacy-peer-deps
+          python mobile/build_bundle.py
+          python -m playwright install --with-deps chromium
+          python tests/mobile_smoke.py -v
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      SONICAM_VARIANT: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && 'production' || 'preview' }}
+      EXPO_NO_TELEMETRY: "1"
+      CI: "1"
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Generate the native project and bundled interface
+        run: |
+          npm ci --legacy-peer-deps
+          python3 build_bundle.py
+          npx expo prebuild --platform android --clean --no-install
+      - name: Assemble standalone APK
+        working-directory: mobile/android
+        env:
+          NODE_ENV: production
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease -Pexpo.useLegacyPackaging=true --no-daemon --max-workers=2
+      - name: Verify package, ABI support and embedded JavaScript
+        run: |
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$tools" verify "$apk"
+          unzip -Z1 "$apk" > entries.txt
+          grep -Fx 'assets/index.android.bundle' entries.txt
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            grep -Fx "lib/$abi/libhermes.so" entries.txt
+          done
+          if [[ "$SONICAM_VARIANT" == preview ]]; then
+            mv "$apk" SonicAM-Preview.apk
+          else
+            mv "$apk" SonicAM-candidate.apk
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SonicAM-${{ env.SONICAM_VARIANT }}
+          path: mobile/SonicAM-*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs: build
     permissions:
       contents: write
-
     steps:
-      - name: 📥 Checkout Repository (with Git LFS PNG assets)
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          lfs: true
-
-      - name: ☕ Setup Java (JDK 17)
-        uses: actions/setup-java@v4
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
         with:
-          distribution: "temurin"
-          java-version: "17"
-
-      - name: 🤖 Accept Android SDK Licenses
-        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses || true
-
-      - name: 🟢 Setup Node.js v20
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - name: ⚡ Cache Gradle
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('mobile/package.json') }}
-          restore-keys: ${{ runner.os }}-gradle-
-
-      - name: 📦 Install JS Dependencies
-        working-directory: ./mobile
-        run: npm install --legacy-peer-deps
-
-      - name: 🏗️ Expo Prebuild (Generate Native Android Project)
-        working-directory: ./mobile
+          name: SonicAM-production
+      - name: Sign the production APK
         env:
-          CI: "1"
-          EXPO_NO_TELEMETRY: "1"
+          SIGNING_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          # Regenerate the bundled WebView HTML asset
-          python3 build_bundle.py
-
-          # Verify PNG assets are real binary PNGs (not Git LFS pointer stubs)
-          file assets/icon.png assets/splash-icon.png assets/adaptive-icon.png
-
-          # Generate the native Android project from the Expo config
-          npx expo prebuild --platform android --clean
-
-      - name: 🔧 Configure Standalone Native Project (No Metro Server Required)
-        working-directory: ./mobile/android
-        run: |
-          # 1. Allow cleartext HTTP so WebView can reach cloud backends
-          sed -i 's/<application /<application android:usesCleartextTraffic="true" /g' \
-            app/src/main/AndroidManifest.xml || true
-
-          # 2. Configure debuggableVariants = [] and lint options into app/build.gradle
-          node -e '
-          const fs = require("fs");
-          const file = "app/build.gradle";
-          let content = fs.readFileSync(file, "utf8");
-          if (!content.includes("debuggableVariants = []")) {
-            content = content.replace(/react\s*\{/, "react {\n    debuggableVariants = []");
-            console.log("Injected debuggableVariants = [] into app/build.gradle");
-          }
-          if (!content.includes("checkReleaseBuilds false")) {
-            content = content.replace(/android\s*\{/, "android {\n    lint {\n        abortOnError false\n        checkReleaseBuilds false\n    }");
-            console.log("Injected lint configuration into app/build.gradle");
-          }
-          fs.writeFileSync(file, content);
-          '
-
-          # 3. Disable developer support in MainApplication so React Native embeds the offline bundle
-          node -e '
-          const fs = require("fs");
-          const path = require("path");
-          function walk(dir) {
-            for (const f of fs.readdirSync(dir)) {
-              const full = path.join(dir, f);
-              if (fs.statSync(full).isDirectory()) walk(full);
-              else if (f.startsWith("MainApplication")) {
-                let code = fs.readFileSync(full, "utf8");
-                code = code.replace(/override\s+fun\s+getUseDeveloperSupport\(\):\s*Boolean\s*=\s*BuildConfig\.DEBUG/g, "override fun getUseDeveloperSupport(): Boolean = false");
-                code = code.replace(/override\s+val\s+useDeveloperSupport:\s*Boolean\s*get\(\)\s*=\s*BuildConfig\.DEBUG/g, "override val useDeveloperSupport: Boolean get() = false");
-                code = code.replace(/return\s+BuildConfig\.DEBUG;/g, "return false;");
-                fs.writeFileSync(full, code);
-                console.log("Disabled developer support in: " + full);
-              }
-            }
-          }
-          walk("app/src/main");
-          '
-
-          # 4. Tune Gradle memory and architecture settings
-          cat >> gradle.properties << 'EOF'
-          newArchEnabled=false
-          hermesEnabled=true
-          org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m
-          EOF
-
-      - name: 🔨 Build Release APK (Signed Standalone)
-        if: ${{ github.event.inputs.build_type != 'debug' }}
-        working-directory: ./mobile/android
-        run: |
-          export PATH="${{ github.workspace }}/mobile/node_modules/.bin:$PATH"
-          export NODE_PATH="${{ github.workspace }}/mobile/node_modules"
-
-          chmod +x gradlew
-
-          KEYSTORE="${{ github.workspace }}/mobile/sonicam-release.keystore"
-          if [ ! -f "$KEYSTORE" ]; then
-            echo "Generating keystore..."
-            keytool -genkey -v \
-              -keystore "$KEYSTORE" -alias sonicam \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -storepass sonicam123 -keypass sonicam123 \
-              -dname "CN=SonicAM,OU=Mobile,O=SonicAM,C=US"
-          fi
-
-          ./gradlew assembleRelease --stacktrace --no-daemon
-
-          ZIPALIGN=$(find $ANDROID_HOME/build-tools -name zipalign | sort -V | tail -n1)
-          APKSIGNER=$(find $ANDROID_HOME/build-tools -name apksigner | sort -V | tail -n1)
-          RELEASE_DIR="app/build/outputs/apk/release"
-          mkdir -p app/build/outputs/apk/output
-
-          if [ -f "$RELEASE_DIR/app-release-unsigned.apk" ]; then
-            SRC="$RELEASE_DIR/app-release-unsigned.apk"
-          elif [ -f "$RELEASE_DIR/app-release.apk" ]; then
-            SRC="$RELEASE_DIR/app-release.apk"
-          else
-            echo "FATAL: No release APK found!"; exit 1
-          fi
-
-          rm -f app/build/outputs/apk/output/aligned-release.apk
-          $ZIPALIGN -p -f 4 "$SRC" app/build/outputs/apk/output/aligned-release.apk
-          $APKSIGNER sign \
-            --ks "$KEYSTORE" --ks-alias sonicam --ks-pass pass:sonicam123 \
-            --out app/build/outputs/apk/output/SonicAM.apk \
-            app/build/outputs/apk/output/aligned-release.apk
-          rm -f app/build/outputs/apk/output/aligned-release.apk
-
-          # Verify the offline JS bundle is physically inside SonicAM.apk
-          unzip -l app/build/outputs/apk/output/SonicAM.apk | grep "index.android.bundle" \
-            || { echo "FATAL: JS bundle missing from SonicAM.apk!"; exit 1; }
-
-          $APKSIGNER verify --verbose app/build/outputs/apk/output/SonicAM.apk
-          echo "✅ SonicAM.apk OK: $(stat -c%s app/build/outputs/apk/output/SonicAM.apk) bytes"
-
-      - name: 🔨 Build Debug APK (Optional Manual Trigger Only)
-        if: ${{ github.event.inputs.build_type == 'debug' }}
-        working-directory: ./mobile/android
-        run: |
-          export PATH="${{ github.workspace }}/mobile/node_modules/.bin:$PATH"
-          export NODE_PATH="${{ github.workspace }}/mobile/node_modules"
-
-          chmod +x gradlew
-          ./gradlew assembleDebug --stacktrace --no-daemon
-
-          mkdir -p app/build/outputs/apk/output
-          cp app/build/outputs/apk/debug/app-debug.apk \
-             app/build/outputs/apk/output/SonicAM.apk
-
-          unzip -l app/build/outputs/apk/output/SonicAM.apk | grep "index.android.bundle" \
-            || { echo "FATAL: JS bundle missing from SonicAM.apk!"; exit 1; }
-
-          echo "✅ SonicAM.apk (Debug) OK: $(stat -c%s app/build/outputs/apk/output/SonicAM.apk) bytes"
-
-      - name: 📋 List Built APK
-        working-directory: ./mobile/android
-        run: ls -lh app/build/outputs/apk/output/
-
-      - name: 📤 Upload Latest APK Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: SonicAM-Android-APK-v1.2.5
-          path: mobile/android/app/build/outputs/apk/output/SonicAM.apk
-          retention-days: 7
-
-      - name: 🧹 Remove Old Releases & Legacy APKs (Keep Latest Only)
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+          set -eu
+          : "${SIGNING_KEY:?Configure Android release signing first}"
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          keystore="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$SIGNING_KEY" | base64 --decode > "$keystore"
+          "$signer" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out SonicAM.apk SonicAM-candidate.apk
+          "$signer" verify --verbose SonicAM.apk
+      - name: Publish a new version without removing existing releases
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          LATEST_TAG="v1.2.5"
-          # Delete all older releases and their git tags
-          for tag in $(gh release list --limit 100 --json tagName -q '.[].tagName'); do
-            if [ "$tag" != "$LATEST_TAG" ]; then
-              echo "Deleting old release and tag: $tag"
-              gh release delete "$tag" --yes --cleanup-tag || true
-            fi
-          done
-
-          # If LATEST_TAG already existed with older duplicate assets, remove non-SonicAM.apk assets
-          for asset in $(gh release view "$LATEST_TAG" --json assets -q '.assets[].name' 2>/dev/null || true); do
-            if [ "$asset" != "SonicAM.apk" ]; then
-              echo "Deleting extra asset $asset from $LATEST_TAG"
-              gh release delete-asset "$LATEST_TAG" "$asset" --yes || true
-            fi
-          done
-
-      - name: 🚀 Publish Latest Release (SonicAM.apk Only)
-        uses: softprops/action-gh-release@v2
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-        with:
-          tag_name: v1.2.5
-          name: "SonicAM v1.2.5 — Standalone Android APK (Phones & Tablets)"
-          make_latest: true
-          body: |
-            ## ☕ SonicAM v1.2.5 — Universal Android APK
-
-            **✅ 100% Standalone & Pre-bundled** — Launches instantly on any device without a development server.
-
-            ### 📦 Download
-            - **[SonicAM.apk](https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk)** — Signed Universal Production APK (Phones, Phablets & Tablets)
-
-            ### 📱 Compatibility
-            - **OS**: Android 7.0 (Nougat) to Android 15+
-            - **Architectures**: ARM64 (`arm64-v8a`), ARMv7 (`armeabi-v7a`), x86_64
-            - **Devices**: All smartphones, phablets, foldables, and tablets
-
-            ### 🚀 Installation Guide
-            1. Download `SonicAM.apk`.
-            2. If you have an older version installed, uninstall it first.
-            3. Open your device's **Files** or **Downloads** app and tap `SonicAM.apk` to install.
-          files: mobile/android/app/build/outputs/apk/output/SonicAM.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          version=$(node -p "require('./mobile/app.json').expo.version")
+          gh release create "v$version" SonicAM.apk --target "$GITHUB_SHA" \
+            --title "SonicAM v$version" --generate-notes

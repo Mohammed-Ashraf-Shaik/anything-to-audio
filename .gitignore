@@ -40,3 +40,8 @@ mobile/android/
 mobile/ios/
 mobile/.expo/
 
+
+# Generated mobile UI and signing material
+mobile/assets/bundled_html.js
+*.keystore
+*.jks

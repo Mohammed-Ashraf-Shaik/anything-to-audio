@@ -13,20 +13,17 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-          lfs: true
+          persist-credentials: false
 
       - name: Push to Hugging Face Space
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         if: env.HF_TOKEN != ''
         run: |
-          git checkout -b hf-deploy
-          # Prepend Hugging Face Space Docker metadata so HF automatically builds Docker on port 8000
-          printf -- "---\ntitle: SonicAM\nemoji: ☕\ncolorFrom: yellow\ncolorTo: brown\nsdk: docker\napp_port: 8000\n---\n\n" > /tmp/hf_meta.md
-          cat README.md >> /tmp/hf_meta.md
-          mv /tmp/hf_meta.md README.md
+          # Deploy only the server files, with the one port definition in README.md.
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git commit -am "chore(hf): configure Hugging Face Spaces Docker runtime"
+          git switch --orphan hf-deploy
+          git restore --source="$GITHUB_SHA" --staged --worktree -- README.md Dockerfile requirements.txt backend frontend
+          git commit -m "Deploy SonicAM server from $GITHUB_SHA"
           git push --force https://Mohammed-Ashraf-Shaik:$HF_TOKEN@huggingface.co/spaces/Mohammed-Ashraf-Shaik/SONICAM hf-deploy:main
