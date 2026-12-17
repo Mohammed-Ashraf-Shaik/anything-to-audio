@@ -1,0 +1,57 @@
+/* Only included in the standalone app. Keep the existing compact controls. */
+:root { --text-muted: #b39b85; }
+.system-badge { display: flex; min-height: 36px; }
+#statusText { display: inline; }
+.pipeline-header { margin-bottom: 0; border: 0; padding-bottom: 0; }
+@media (max-width: 640px) {
+  .hero-title { font-size: clamp(1.9rem, 8.8vw, 2.45rem); margin-bottom: 0.5rem; }
+  #visualizerCanvas { height: 76px; }
+  .text-input { font-size: 1rem; }
+}
+
+.visualizer-wrapper {
+  background: radial-gradient(ellipse at center, #ea9a3512, transparent 70%);
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.visualizer-info, .quick-samples {
+  justify-content: center;
+}
+
+.is-mobile-app .app-footer {
+  font-size: 0.76rem;
+  padding: 1.25rem 0.8rem;
+  margin-top: 0;
+  border-top: none;
+  background: transparent;
+}
+
+@media (max-width: 640px) {
+  .header-container, .brand-group { gap: 0.5rem; }
+  .brand-title { font-size: 1.05rem; }
+  .system-badge { font-size: 0.7rem; }
+  .tab-btn, .btn-icon, .btn-mute, .sample-tag, .btn-cancel-pipeline { min-height: 42px; }
+  .btn-icon, .btn-mute { min-width: 42px; }
+  .sample-tag { padding: 0.4rem 0.8rem; }
+  .quick-samples { gap: 0.5rem; }
+  .hero-description { margin-bottom: 0.65rem; }
+  .hero-section { margin-bottom: 1.15rem; }
+  .main-content { padding: 2rem 0.95rem 1.75rem; }
+  .input-hub-card { border-radius: 20px; }
+  .tab-btn.active { border-radius: 14px; }
+  .tabs-body { padding: 1.1rem 0.95rem; }
+  #btnPasteUrl { min-height: 40px; min-width: 40px; justify-content: center; }
+  .pipeline-meta-right { width: 100%; justify-content: space-between; flex-wrap: wrap; }
+  .file-selected-card { gap: 0.5rem; padding: 0.65rem; }
+  .platform-hub-toggle { padding: 0.9rem 0.7rem; }
+  .result-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 355px) {
+  .platform-hub-count, .brand-icon { display: none; }
+  .tabs-body { padding: 0.9rem 0.7rem; }
+  .tab-btn { gap: 0.25rem; padding-inline: 0.2rem; }
+}

@@ -327,8 +327,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const plat = detectPlatformFromInput(val);
-    platformDetectedPill.parentElement.classList.toggle('hidden', !plat);
-    document.querySelector('#btnDetectUrl .btn-text').textContent = plat && plat.isSearch ? 'Search for song' : 'Identify song';
+    platformDetectedPill.parentElement.classList.toggle('hidden', Boolean(window.SONICAM_IS_MOBILE_APP && !plat));
+    document.querySelector('#btnDetectUrl .btn-text').textContent = plat && plat.isSearch ? 'Search for song' :
+      window.SONICAM_IS_MOBILE_APP ? 'Identify song' : 'Detect Song From Link';
     platChips.forEach(c => c.classList.remove('active-detected'));
 
     if (plat && platformDetectedPill && detectedPlatformName && detectedPlatformStatus) {
@@ -499,7 +500,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const result = await SonicAPI.recognize('/api/recognize/url', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: value, ...(target?.platform === 'instagram' ? { include_clip: true } : {}) }),
+          body: JSON.stringify({ url: value, ...(target && target.platform === 'instagram' ? { include_clip: true } : {}) }),
         }, signal);
         // Older servers called any square YouTube card a music credit,
         // including the people in a video. Never put those in song history.
@@ -877,6 +878,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function setProgress(message) {
     pipelineHeading.textContent = message;
+    const stage = /catalog|title/i.test(message) ? 4 : /identifying|listening/i.test(message) ? 3 :
+      /extracting|checking the post/i.test(message) ? 2 : 1;
+    document.querySelectorAll('.pipeline-steps .step-card').forEach((step, index) => {
+      step.classList.toggle('active', index + 1 === stage);
+      step.classList.toggle('completed', index + 1 < stage);
+    });
   }
 
   function stopPipeline() {
@@ -1124,7 +1131,7 @@ document.addEventListener('DOMContentLoaded', () => {
   function setupPreview(song, data) {
     clearPreview();
     audioPreviewElement.loop = false;
-    btnLoopAudio?.classList.remove('active');
+    if (btnLoopAudio) btnLoopAudio.classList.remove('active');
     previewPlayerBox.classList.remove('hidden');
     const session = player = {
       song, controller: new AbortController(), queue: [], tried: new Set(),

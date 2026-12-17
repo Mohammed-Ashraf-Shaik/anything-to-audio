@@ -16,6 +16,15 @@ def build_html():
     icon = base64.b64encode((MOBILE / "assets/icon_192.png").read_bytes()).decode()
     html = html.replace('"assets/icon.png"', f'"data:image/png;base64,{icon}"')
 
+    # Preserve the Android layout while the public site keeps its existing
+    # labels, example links, visualizer and progress indicators.
+    html = re.sub(r'<!-- web-only -->.*?<!-- /web-only -->', '', html, flags=re.S)
+    html = re.sub(r'<template data-android>(.*?)</template>', r'\1', html, flags=re.S)
+    html = re.sub(r' data-android-text="([^"]*)">\s*[^<]*', r'>\1', html)
+    html = re.sub(r'placeholder="[^"]*"(?=\s+required)', 'placeholder="Link, song or artist"', html)
+    html = html.replace('class="platform-status-row"', 'class="platform-status-row hidden"')
+    html = html.replace('class="visualizer-info"', 'class="visualizer-info hidden"')
+
     # No external stylesheets blocking boot in a WebView with poor connectivity.
     html = re.sub(r'<link [^>]*href="https://fonts\.[^>]*>', '', html)
     html = re.sub(r'<div class="hero-apk-badge-wrapper">.*?</div>', '', html, flags=re.S)
@@ -28,6 +37,7 @@ def build_html():
     html = re.sub(r'(<input type="file"[^>]*accept=)"[^"]*"', r'\1"audio/*,video/*"', html)
     html = html.replace("<body>", '<body class="is-mobile-app">')
     css = (WEB / "css/styles.css").read_text(encoding="utf-8")
+    css += (MOBILE / "app.css").read_text(encoding="utf-8")
     html = html.replace('<link rel="stylesheet" href="css/styles.css">', f'<style>{css}</style>')
 
     bootstrap = (

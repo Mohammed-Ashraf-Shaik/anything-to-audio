@@ -114,17 +114,26 @@ class TestMobile(unittest.TestCase):
 
     def test_credit_lookup_cancel_pending_play(self):
         requests = []
+        # Some WebViews fetch metadata despite preload="none". The stream
+        # must be decodable whether or not a browser fetches it early.
+        audio = subprocess.check_output([
+            "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440",
+            "-t", "4", "-f", "mp3", "pipe:1",
+        ])
+        self.page.route(ORIGIN + "verified.mp3", lambda r: r.fulfill(body=audio, content_type="audio/mpeg"))
         self.page.route("**/api/preview?*", lambda r: requests.append(r))
         self.respond = lambda r: r.fulfill(json={**SONG, "match_source": "content_id"})
         self.page.fill("#urlInput", "https://instagram.com/p/abcd1234/")
         self.page.click("#btnDetectUrl")
         expect(self.page.locator("#previewLabel")).to_have_text("Finding preview…")
+        self.page.evaluate("window.playEvents=0; audioPreviewElement.addEventListener('play', () => playEvents++)")
         self.page.click("#btnPlayPreview")
         self.page.click("#btnPlayPreview")
         requests[0].fulfill(json={"streams": [ORIGIN + "verified.mp3"]})
         expect(self.page.locator("#audioPreviewElement")).to_have_attribute("src", ORIGIN + "verified.mp3")
         self.assertTrue(self.page.evaluate("audioPreviewElement.paused"))
         expect(self.page.locator("#btnPlayPreview")).to_have_accessible_name("Play audio")
+        self.assertEqual(self.page.evaluate("window.playEvents"), 0)
 
     def test_layout_and_link_detection(self):
         for width in [320, 390, 600, 800]:

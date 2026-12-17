@@ -119,23 +119,24 @@ class SonicVisualizer {
     const statusLabel = document.getElementById('visualizerStatus');
     if (!statusLabel) return;
 
-    statusLabel.parentElement.classList.toggle('hidden', mode === 'idle');
+    const mobile = window.SONICAM_IS_MOBILE_APP;
+    statusLabel.parentElement.classList.toggle('hidden', Boolean(mobile && mode === 'idle'));
     switch (mode) {
       case 'mic':
-        statusLabel.textContent = 'LISTENING';
+        statusLabel.textContent = mobile ? 'LISTENING' : 'LIVE MIC SPECTRUM (ACTIVE)';
         statusLabel.style.color = 'var(--neon-cyan)';
         break;
       case 'analyzing':
-        statusLabel.textContent = 'SEARCHING';
+        statusLabel.textContent = mobile ? 'SEARCHING' : 'ANALYZING ACOUSTIC LANDMARKS';
         statusLabel.style.color = '#fbbf24';
         break;
       case 'playback':
       case 'playback-sim':
-        statusLabel.textContent = 'PREVIEW';
+        statusLabel.textContent = mobile ? 'PREVIEW' : 'PREVIEW AUDIO SPECTRUM';
         statusLabel.style.color = '#f59e0b';
         break;
       default:
-        statusLabel.textContent = '';
+        statusLabel.textContent = mobile ? '' : 'IDLE SPECTRUM';
         statusLabel.style.color = 'var(--text-muted)';
     }
   }
@@ -194,7 +195,41 @@ class SonicVisualizer {
     }
   }
 
+  drawWebWaves() {
+    const { ctx, displayWidth, displayHeight } = this;
+    if (!this.reduceMotion.matches) this.phase += 0.025;
+
+    const centerY = displayHeight / 2;
+    for (let w = 0; w < 2; w++) {
+      ctx.beginPath();
+      ctx.lineWidth = w === 0 ? 2 : 1.4;
+
+      const grad = ctx.createLinearGradient(0, 0, displayWidth, 0);
+      if (w === 0) {
+        grad.addColorStop(0, 'rgba(229, 169, 80, 0.14)');
+        grad.addColorStop(0.5, 'rgba(245, 158, 11, 0.72)');
+        grad.addColorStop(1, 'rgba(140, 74, 34, 0.2)');
+      } else {
+        grad.addColorStop(0, 'rgba(140, 74, 34, 0.15)');
+        grad.addColorStop(0.5, 'rgba(194, 65, 12, 0.45)');
+        grad.addColorStop(1, 'rgba(229, 169, 80, 0.22)');
+      }
+      ctx.strokeStyle = grad;
+
+      for (let x = 0; x <= displayWidth; x += 4) {
+        const freq = 0.008 + w * 0.004;
+        const speed = this.phase * (w === 0 ? 1 : -0.8);
+        const env = Math.sin((x / displayWidth) * Math.PI);
+        const y = centerY + Math.sin(x * freq + speed) * 14 * env * Math.cos(this.phase * 0.45);
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+
   drawAmbientWaves() {
+    if (!window.SONICAM_IS_MOBILE_APP) return this.drawWebWaves();
     const { ctx, displayWidth: width, displayHeight: height } = this;
     if (!this.reduceMotion.matches) this.phase += 0.045;
     const count = Math.floor(width / 5);

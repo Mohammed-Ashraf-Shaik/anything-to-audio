@@ -65,18 +65,25 @@
   <main class="main-content">
     <!-- Hero Section -->
     <section class="hero-section">
-      <h1 class="hero-title">
+      <!-- web-only --><h1 class="hero-title">
+        Detect Any Song From <span class="gradient-text">Links, Videos &amp; Audio</span>
+      </h1>
+      <p class="hero-description">
+        Paste a social video link or track title, drop any media file, or capture live ambient audio to instantly identify the song, artist, album art, lyrics, and streaming links.
+      </p><!-- /web-only -->
+      <template data-android><h1 class="hero-title">
         What’s <span class="gradient-text">playing?</span>
       </h1>
       <p class="hero-description">
         Use a link, upload a file or tap the mic.
-      </p>
+      </p></template>
+
 
       <!-- Direct APK Download Badge -->
       <div class="hero-apk-badge-wrapper">
-        <a href="https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk" class="hero-apk-badge" target="_blank" rel="noopener noreferrer" title="Direct Download SonicAM Android APK">
+        <a href="https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk" class="hero-apk-badge" target="_blank" rel="noopener noreferrer" title="Direct Download SonicAM Universal Android APK">
           <span class="badge-icon">📲</span>
-          <span class="badge-text"><strong>Download SonicAM APK</strong> — For Android phones and tablets</span>
+          <span class="badge-text"><strong>Download SonicAM APK</strong> — 100% Free for All Android Phones &amp; Tablets</span>
           <span class="badge-arrow">→</span>
         </a>
       </div>
@@ -84,9 +91,9 @@
       <!-- Interactive Dynamic Visualizer Canvas -->
       <div class="visualizer-wrapper">
         <canvas id="visualizerCanvas" width="900" height="110"></canvas>
-        <div class="visualizer-info hidden">
+        <div class="visualizer-info">
           <span class="visualizer-brand-dot"></span>
-          <span id="visualizerStatus"></span>
+          <span id="visualizerStatus">IDLE SPECTRUM</span>
         </div>
       </div>
     </section>
@@ -137,9 +144,9 @@
               </div>
               <input
                 type="text"
-                id="urlInput"
+                id="urlInput" aria-label="Link, song or artist" enterkeyhint="search"
                 class="text-input"
-                placeholder="Link, song or artist" aria-label="Link, song or artist" enterkeyhint="search"
+                placeholder="Paste any website, YouTube, Spotify, TikTok, SoundCloud URL, or type a song name..."
                 required
                 autocomplete="off"
               >
@@ -154,42 +161,51 @@
                   <rect x="8" y="2" width="8" height="4" rx="1" ry="1"/>
                   <path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/>
                 </svg>
-                <span>Paste</span>
+                <span data-android-text="Paste">Paste &amp; Detect</span>
               </button>
             </div>
 
             <!-- Live Real-Time Platform / Query Mode Detection Badge -->
-            <div class="platform-status-row hidden">
+            <div class="platform-status-row">
               <div class="platform-detected-pill hidden" id="platformDetectedPill">
                 <span class="detected-dot"></span>
                 <span class="detected-label" id="detectedPlatformName">Detected: Platform</span>
-                <span class="detected-status" id="detectedPlatformStatus">Link</span>
+                <span class="detected-status" id="detectedPlatformStatus">Supported ✓</span>
               </div>
             </div>
 
+            <!-- web-only --><div class="quick-samples">
+              <span class="samples-label">Quick test:</span>
+              <button type="button" class="sample-tag" data-sample="https://www.youtube.com/watch?v=gset79KMmt0">Snowman (Sia)</button>
+              <button type="button" class="sample-tag" data-sample="https://www.youtube.com/watch?v=d8IT-16kA8M">Manwa Laage (Arijit Singh)</button>
+              <button type="button" class="sample-tag" data-sample="https://www.youtube.com/watch?v=nyuo9-OjNNg">I Wanna Be Yours (Arctic Monkeys)</button>
+              <button type="button" class="sample-tag" data-sample="https://www.instagram.com/reel/DBFgdwdPuai/">Instagram Reel</button>
+            </div><!-- /web-only -->
+
+
             <button type="submit" class="btn-primary" id="btnDetectUrl">
-              <span class="btn-text">Identify song</span>
+              <span class="btn-text" data-android-text="Identify song">Detect Song From Link</span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="5" y1="12" x2="19" y2="12"/>
                 <polyline points="12 5 19 12 12 19"/>
               </svg>
             </button>
 
-            <div class="quick-samples">
+            <template data-android><div class="quick-samples">
               <span class="samples-label">Try</span>
               <button type="button" class="sample-tag" data-sample="Snowman Sia">Snowman</button>
               <button type="button" class="sample-tag" data-sample="Manwa Laage Arijit Singh">Manwa Laage</button>
-            </div>
+            </div></template>
 
             <!-- Collapsible Universal Platform Explorer Hub (60+ Networks) -->
             <div class="platform-hub-card" id="platformHubCard">
               <button type="button" class="platform-hub-toggle" id="btnTogglePlatforms" aria-expanded="false">
                 <div class="platform-hub-title-group">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>
-                  <span class="platform-hub-title">Explore sources</span>
+                  <span class="platform-hub-title" data-android-text="Explore sources">Supported Networks &amp; Media Sources</span>
                 </div>
                 <div class="platform-hub-right">
-                  <span class="platform-hub-count">60+ platforms</span>
+                  <span class="platform-hub-count" data-android-text="60+ platforms">60+ Global Platforms</span>
                   <svg class="platform-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2">
                     <polyline points="6 9 12 15 18 9"/>
                   </svg>
@@ -306,10 +322,10 @@
                   <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
                 </svg>
               </div>
-              <h3 class="dropzone-title">Choose a video or audio file</h3>
-              <p class="dropzone-subtitle">Up to 100 MB. For best results, choose a clip that starts with clear music.</p>
-              <button type="button" class="btn-secondary" id="btnBrowseFile">
-                Browse files
+              <h3 class="dropzone-title" data-android-text="Choose a video or audio file">Drag &amp; drop your media file here</h3>
+              <p class="dropzone-subtitle" data-android-text="Up to 100 MB. For best results, choose a clip that starts with clear music.">Supports any video container (MP4, MKV, MOV, WEBM) or audio format (MP3, WAV, FLAC, M4A, OGG) up to 100MB</p>
+              <button type="button" class="btn-secondary" id="btnBrowseFile" data-android-text="Browse files">
+                Browse Local Files
               </button>
             </div>
 
@@ -330,7 +346,7 @@
           </div>
 
           <button type="button" class="btn-primary hidden" id="btnDetectFile">
-            <span class="btn-text">Identify song</span>
+            <span class="btn-text" data-android-text="Identify song">Extract Audio &amp; Detect Song</span>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <line x1="5" y1="12" x2="19" y2="12"/>
               <polyline points="12 5 19 12 12 19"/>
@@ -356,9 +372,9 @@
               </button>
             </div>
 
-            <div class="mic-status-label" id="micStatusText" aria-live="polite">Tap the microphone to listen</div>
+            <div class="mic-status-label" id="micStatusText" aria-live="polite" data-android-text="Tap the microphone to listen">Click the microphone to listen to surroundings</div>
             <div class="mic-timer-pill hidden" id="micTimer">00:15</div>
-            <p class="mic-hint">Record up to 15 seconds. Tap again to send it for recognition. Switch tabs to discard.</p>
+            <p class="mic-hint" data-android-text="Record up to 15 seconds. Tap again to send it for recognition. Switch tabs to discard.">Uses browser Web Audio API to record a 15-second high-fidelity audio slice for instant catalog matching (click again anytime to stop early).</p>
           </div>
         </div>
       </div>
@@ -377,6 +393,40 @@
           <button type="button" class="btn-cancel-pipeline" id="btnCancelPipeline" title="Cancel current detection">Cancel</button>
         </div>
       </div>
+
+      <!-- web-only --><div class="pipeline-steps">
+        <div class="step-card active" id="step1">
+          <div class="step-badge">1</div>
+          <div class="step-details">
+            <div class="step-name">Ingest Source</div>
+            <div class="step-sub">Resolving link stream or reading file buffer</div>
+          </div>
+        </div>
+
+        <div class="step-card" id="step2">
+          <div class="step-badge">2</div>
+          <div class="step-details">
+            <div class="step-name">FFmpeg Normalization</div>
+            <div class="step-sub">Demuxing &amp; converting to 44.1kHz PCM audio</div>
+          </div>
+        </div>
+
+        <div class="step-card" id="step3">
+          <div class="step-badge">3</div>
+          <div class="step-details">
+            <div class="step-name">Acoustic Fingerprinting</div>
+            <div class="step-sub">Multi-window Shazam spectral landmark scan</div>
+          </div>
+        </div>
+
+        <div class="step-card" id="step4">
+          <div class="step-badge">4</div>
+          <div class="step-details">
+            <div class="step-name">Catalog Resolution</div>
+            <div class="step-sub">Fetching artist, album art, lyrics &amp; links</div>
+          </div>
+        </div>
+      </div><!-- /web-only -->
 
     </section>
 
@@ -666,7 +716,7 @@
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 014 10 15.3 15.3 0 01-4 10 15.3 15.3 0 01-4-10 15.3 15.3 0 014-10z"/></svg>
         <span>Live Website</span>
       </a>
-      <a href="https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk" class="footer-link dev-link dev-link-apk" title="Direct Download SonicAM Android APK">
+      <a href="https://github.com/Mohammed-Ashraf-Shaik/anything-to-audio/releases/latest/download/SonicAM.apk" class="footer-link dev-link dev-link-apk" title="Direct Download SonicAM Universal Android APK">
         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
         <span>Download APK</span>
       </a>
@@ -683,7 +733,7 @@
         <span>Hugging Face Space</span>
       </a>
     </div>
-    <p>SonicAM © 2026</p>
+    <p>SonicAM © 2026 • Real-Time Acoustic Fingerprinting &amp; Audio Demuxing Engine</p>
   </footer>
 
   <!-- Scripts -->
