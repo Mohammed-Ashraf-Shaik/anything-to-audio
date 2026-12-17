@@ -3,9 +3,8 @@ import re
 import time
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -20,8 +19,9 @@ from backend.config import (
     FFMPEG_PATH,
     FFPROBE_PATH,
 )
-from backend.media_processor import MediaProcessor
+from backend.media_processor import CatalogUnavailable, MediaProcessor
 from backend.recognizer import SongRecognizer
+from backend.previews import find_previews, source_excerpt
 
 logger = logging.getLogger("SonicAM.Server")
 START_TIME = time.time()
@@ -55,25 +55,41 @@ recognizer = SongRecognizer()
 
 class UrlRecognizeRequest(BaseModel):
     url: str
+    include_clip: bool = False
 
 
-def _infer_mic_extension(audio_blob: UploadFile) -> str:
-    """Determine an accurate container extension for microphone uploads."""
-    fname = (audio_blob.filename or "").lower()
-    if "." in fname:
-        ext = fname.rsplit(".", 1)[-1]
-        if ext in ALLOWED_EXTENSIONS:
-            return ext
-    ctype = (audio_blob.content_type or "").lower()
-    if "mp4" in ctype or "m4a" in ctype:
-        return "mp4"
-    if "aac" in ctype:
-        return "aac"
-    if "ogg" in ctype:
-        return "ogg"
-    if "wav" in ctype:
-        return "wav"
-    return "webm"
+@app.get("/api/preview")
+async def preview(title: str = Query(min_length=1, max_length=300),
+                  artist: str = Query(min_length=1, max_length=500)):
+    return {"streams": await find_previews(title.strip(), artist.strip())}
+
+
+# Android content providers sometimes supply a display name without a suffix.
+MEDIA_TYPES = {
+    "audio/mpeg": "mp3", "audio/mp4": "m4a", "audio/x-m4a": "m4a",
+    "audio/aac": "aac", "audio/flac": "flac", "audio/ogg": "ogg",
+    "audio/opus": "opus", "audio/wav": "wav", "audio/x-wav": "wav",
+    "audio/webm": "webm", "audio/amr": "amr", "audio/3gpp": "3gp",
+    "video/mp4": "mp4", "video/3gpp": "3gp", "video/webm": "webm",
+    "video/x-matroska": "mkv", "video/quicktime": "mov",
+}
+
+
+def _media_extension(file: UploadFile) -> str:
+    name = (file.filename or "").strip().lower()
+    ext = name.rpartition(".")[2] if "." in name else ""
+    if ext in ALLOWED_EXTENSIONS:
+        return ext
+    if ext in ("", "bin", "tmp"):
+        mime = (file.content_type or "").split(";")[0].strip().lower()
+        return MEDIA_TYPES.get(mime, "")
+    return ""
+
+
+def _recognition_result(result):
+    if result.get("success") is False:
+        raise HTTPException(status_code=503, detail="Music recognition is temporarily unavailable. Please try again.")
+    return result
 
 
 @app.get("/api/health")
@@ -83,7 +99,7 @@ async def health_check():
     if TEMP_DIR.exists():
         temp_files = sum(1 for p in TEMP_DIR.iterdir() if p.is_file())
     return {
-        "status": "healthy",
+        "status": "healthy" if FFMPEG_PATH else "degraded",
         "version": APP_VERSION,
         "service": "SonicAM Recognition Engine",
         "ffmpeg_configured": FFMPEG_PATH is not None,
@@ -109,14 +125,18 @@ async def recognize_url(payload: UrlRecognizeRequest):
 
     # 1. Distinguish explicit URL / domain input from direct song-title search queries
     url = raw_input
-    match = re.search(r'https?://[^\s<>"\'\]]+', raw_input)
+    match = re.search(r'https?://[^\s<>"\'\]]+', raw_input, flags=re.I)
     if match:
         url = match.group(0).rstrip(".,;:")
-    elif re.match(r'^(?:www\.|(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:/.*)?$)', raw_input):
+    elif re.fullmatch(r'(?:[\w-]+\.)+[a-zA-Z]{2,}(?::\d+)?(?:[/?#]\S*)?', raw_input):
         url = f"https://{raw_input}"
     else:
-        logger.info(f"Direct song title/query received: {raw_input}")
-        resolved = await recognizer.resolve_song_from_metadata({"source_title": raw_input})
+        if "://" in raw_input:
+            raise HTTPException(status_code=400, detail="Use an HTTP or HTTPS link.")
+        try:
+            resolved = await recognizer.resolve_song_from_metadata({"query": raw_input})
+        except CatalogUnavailable as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
         if resolved and resolved.get("matched"):
             return resolved
         return recognizer._build_not_found_response({"query": raw_input})
@@ -127,74 +147,37 @@ async def recognize_url(payload: UrlRecognizeRequest):
     except ValueError as sec_err:
         raise HTTPException(status_code=400, detail=str(sec_err))
 
-    logger.info(f"Received URL recognition request: {url}")
     wav_path = None
     try:
-        # Single-pass 45s audio extraction so SongRecognizer can probe intro + chorus windows without re-downloading
         wav_path, source_info = await MediaProcessor.extract_audio_from_url(url, start_time=0, duration=45)
         if wav_path is None and source_info and source_info.get("direct_result"):
             return source_info["resolved_song"]
-
         result = await recognizer.recognize_audio_file(
-            wav_path,
-            source_info=source_info,
-            allow_metadata_fallback=True,
+            wav_path, source_info=source_info, allow_metadata_fallback=True
         )
-        if result.get("matched"):
-            logger.info(
-                f"Matched URL track: {result.get('song', {}).get('title')} "
-                f"({result.get('match_source', 'unknown')})"
-            )
-            return result
-
-        # If acoustic + metadata resolution failed, attempt YouTube Content ID / oEmbed fallback if applicable
-        if "youtube.com" in url.lower() or "youtu.be" in url.lower():
-            fallback_res = await MediaProcessor.resolve_youtube_fallback(url)
-            if fallback_res:
-                if fallback_res.get("wav_path"):
-                    try:
-                        prev_res = await recognizer.recognize_audio_file(
-                            fallback_res["wav_path"],
-                            source_info=fallback_res.get("source_info"),
-                            allow_metadata_fallback=True,
-                        )
-                        if prev_res.get("matched"):
-                            return prev_res
-                    finally:
-                        MediaProcessor.cleanup_file(fallback_res["wav_path"])
-                if fallback_res.get("direct_result") and fallback_res.get("resolved_song", {}).get("matched"):
-                    return fallback_res["resolved_song"]
-
-        return result
+        if (payload.include_clip and wav_path and (source_info or {}).get("platform") == "instagram"
+                and result.get("matched") and result.get("match_source") == "acoustic_fingerprint"):
+            # Keep this ephemeral fallback out of song metadata and History.
+            if sample := await source_excerpt(wav_path):
+                result["source_clip"] = sample
+        # Extraction already tried the metadata path if the stream failed.
+        # Only look again after a real clip produced no match.
+        if wav_path and not result.get("matched"):
+            clean_url, _, platform = MediaProcessor.normalize_video_url(url)
+            if platform == "youtube":
+                fallback = await MediaProcessor.resolve_youtube_fallback(clean_url)
+                if fallback and fallback.get("direct_result"):
+                    return fallback["resolved_song"]
+        return _recognition_result(result)
     except HTTPException:
         raise
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail=str(e)) from e
     except RuntimeError as e:
-        logger.warning(f"Media extraction note for URL {url}: {e}")
-        if "youtube.com" in url.lower() or "youtu.be" in url.lower():
-            try:
-                fallback_res = await MediaProcessor.resolve_youtube_fallback(url)
-                if fallback_res:
-                    if fallback_res.get("wav_path"):
-                        try:
-                            prev_res = await recognizer.recognize_audio_file(
-                                fallback_res["wav_path"],
-                                source_info=fallback_res.get("source_info"),
-                                allow_metadata_fallback=True,
-                            )
-                            if prev_res.get("matched"):
-                                return prev_res
-                        finally:
-                            MediaProcessor.cleanup_file(fallback_res["wav_path"])
-                    if fallback_res.get("direct_result") and fallback_res.get("resolved_song", {}).get("matched"):
-                        return fallback_res["resolved_song"]
-            except Exception as fb_err:
-                logger.debug(f"Emergency YouTube resolution note: {fb_err}")
-        raise HTTPException(status_code=422, detail=str(e))
+        raise HTTPException(status_code=422, detail=str(e)) from e
     except Exception as e:
-        logger.error(f"Error processing URL {url}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("Error processing media link")
+        raise HTTPException(status_code=500, detail="Could not process this link. Try a file or recording.") from e
     finally:
         if wav_path:
             MediaProcessor.cleanup_file(wav_path)
@@ -209,13 +192,12 @@ async def recognize_file(file: UploadFile = File(...)):
     if not file.filename:
         raise HTTPException(status_code=400, detail="No file provided.")
 
-    filename_lower = file.filename.lower()
-    ext = filename_lower.rsplit(".", 1)[-1] if "." in filename_lower else ""
+    ext = _media_extension(file)
 
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=400,
-            detail=f"Unsupported file format '.{ext}'. Supported formats: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
+            detail=f"Unsupported file format. Supported formats: {', '.join(sorted(ALLOWED_EXTENSIONS))}",
         )
 
     logger.info(f"Received file upload: {file.filename} (detected extension: {ext})")
@@ -257,6 +239,7 @@ async def recognize_file(file: UploadFile = File(...)):
             allow_metadata_fallback=False,
         )
 
+        _recognition_result(result)
         # If acoustic fingerprinting missed on a video upload, read on-screen video text via OCR as fallback
         video_exts = {"mp4", "mkv", "mov", "avi", "webm", "flv", "wmv", "m4v", "3gp", "ts"}
         if not result.get("matched") and ext in video_exts:
@@ -275,12 +258,12 @@ async def recognize_file(file: UploadFile = File(...)):
 
     except HTTPException:
         raise
-    except ValueError as e:
+    except (ValueError, RuntimeError) as e:
         logger.warning(f"Validation issue processing file {file.filename}: {e}")
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         logger.error(f"Error processing uploaded file {file.filename}: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Could not process the audio. Try a shorter clip.") from e
     finally:
         MediaProcessor.cleanup_file(temp_upload)
         if extracted_wav:
@@ -293,7 +276,7 @@ async def recognize_microphone(audio_blob: UploadFile = File(...)):
     Identify song from ambient microphone recording captured in browser/mobile.
     """
     logger.info(f"Received live microphone audio capture (type={audio_blob.content_type}, name={audio_blob.filename}).")
-    ext = _infer_mic_extension(audio_blob)
+    ext = _media_extension(audio_blob) or "webm"
     temp_recording = MediaProcessor.generate_temp_path(ext)
     extracted_wav = None
 
@@ -319,14 +302,14 @@ async def recognize_microphone(audio_blob: UploadFile = File(...)):
             source_info={"source": "Live Ambient Microphone", "format": ext},
             allow_metadata_fallback=False,
         )
-        return result
+        return _recognition_result(result)
     except HTTPException:
         raise
-    except ValueError as e:
+    except (ValueError, RuntimeError) as e:
         raise HTTPException(status_code=422, detail=str(e))
     except Exception as e:
         logger.error(f"Error processing microphone audio: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Could not process the audio. Try a shorter clip.") from e
     finally:
         MediaProcessor.cleanup_file(temp_recording)
         if extracted_wav:

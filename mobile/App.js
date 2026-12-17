@@ -1,185 +1,155 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  StyleSheet,
-  View,
-  BackHandler,
-  Platform,
-  Linking,
-  Alert,
-  StatusBar,
-  PermissionsAndroid
+  ActivityIndicator, Alert, AppState, BackHandler, Linking, Platform, Pressable,
+  Share, StatusBar, StyleSheet, Text, View,
 } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
-import { BUNDLED_HTML } from './assets/bundled_html';
+import { AUDIO_READER, BUNDLED_HTML, BACKEND_URL } from './assets/bundled_html';
+import { resolveSocialCredit } from './social-credits';
 
-// 24/7 Global Cloud Recognition Engine (Live Vercel Production Deployment)
-const CLOUD_BACKEND_URL = 'https://anything-to-audio-am.vercel.app';
+// A stable HTTPS origin enables getUserMedia and persistent local history.
+const source = { html: BUNDLED_HTML, baseUrl: BACKEND_URL + '/' };
+
+function shouldNavigate({ url }) {
+  if (url === 'about:blank' || url === BACKEND_URL || url === source.baseUrl) return true;
+  if (/^https?:\/\//i.test(url)) {
+    Linking.openURL(url).catch(() => Alert.alert('Unable to open this link'));
+  }
+  return false;
+}
 
 export default function App() {
-  const webViewRef = useRef(null);
-  const [canGoBack, setCanGoBack] = useState(false);
+  const webView = useRef(null);
+  const lookup = useRef(null);
+  const [generation, setGeneration] = useState(0);
+  const [failed, setFailed] = useState(false);
 
-  // Request Microphone and Media permissions on Android app startup safely
   useEffect(() => {
-    async function requestAndroidPermissions() {
-      if (Platform.OS !== 'android') return;
-      try {
-        const toCheck = [];
-        if (PermissionsAndroid.PERMISSIONS && PermissionsAndroid.PERMISSIONS.RECORD_AUDIO) {
-          toCheck.push(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
-        }
-        if (Platform.Version >= 33) {
-          if (PermissionsAndroid.PERMISSIONS && PermissionsAndroid.PERMISSIONS.READ_MEDIA_AUDIO) {
-            toCheck.push(PermissionsAndroid.PERMISSIONS.READ_MEDIA_AUDIO);
-          }
-        } else if (PermissionsAndroid.PERMISSIONS && PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE) {
-          toCheck.push(PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE);
-        }
-        const valid = toCheck.filter(p => typeof p === 'string' && p.length > 0);
-        if (valid.length > 0) {
-          await PermissionsAndroid.requestMultiple(valid);
-        }
-      } catch (err) {
-        console.warn('Android permissions request notice:', err);
+    const appState = AppState.addEventListener('change', state => {
+      if (state === 'background') {
+        webView.current?.injectJavaScript('window.dispatchEvent(new Event("sonicam-background")); true;');
       }
-    }
-
-    const timer = setTimeout(() => {
-      requestAndroidPermissions();
-    }, 600);
-    return () => clearTimeout(timer);
+    });
+    const back = Platform.OS === 'android' && BackHandler.addEventListener('hardwareBackPress', () => {
+      if (!webView.current) return false;
+      webView.current.injectJavaScript(`
+        if (!window.sonicamBack || !window.sonicamBack()) {
+          window.ReactNativeWebView.postMessage('{"type":"EXIT"}');
+        }
+        true;
+      `);
+      return true;
+    });
+    return () => {
+      lookup.current?.controller.abort();
+      appState.remove();
+      if (back) back.remove();
+    };
   }, []);
 
-  // Handle messages from WebView (e.g. explicit microphone re-request)
-  const handleMessage = async (event) => {
-    try {
-      const data = JSON.parse(event.nativeEvent.data);
-      if (data.type === 'REQUEST_MIC_PERMISSION' && Platform.OS === 'android') {
-        await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO, {
-          title: 'Microphone Permission',
-          message: 'SonicAM needs microphone access to listen to ambient songs and detect music.',
-          buttonPositive: 'Allow',
-          buttonNegative: 'Deny'
-        });
-      }
-    } catch (_) {}
-  };
-
-  const injectedJavaScriptBeforeContentLoaded = `
-    (function() {
-      window.SONICAM_BACKEND_URL = "${CLOUD_BACKEND_URL}";
-      window.SONICAM_IS_MOBILE_APP = true;
-    })();
-    true;
-  `;
-
-  const injectedJavaScript = `
-    (function() {
-      window.SONICAM_BACKEND_URL = "${CLOUD_BACKEND_URL}";
-      window.SONICAM_IS_MOBILE_APP = true;
-      if (document.body) {
-        document.body.classList.add('is-mobile-app');
-      }
-    })();
-    true;
-  `;
-
-  // Android Hardware Back Button Navigation
-  useEffect(() => {
-    if (Platform.OS !== 'android') return;
-
-    const onBackPress = () => {
-      if (canGoBack && webViewRef.current) {
-        webViewRef.current.goBack();
-        return true;
-      }
-
-      Alert.alert('Exit SonicAM', 'Are you sure you want to close SonicAM?', [
+  const handleMessage = async ({ nativeEvent }) => {
+    // Only the local, bundled page gets native actions.
+    if (![source.baseUrl, BACKEND_URL, 'about:blank'].includes(nativeEvent.url)) return;
+    let data;
+    try { data = JSON.parse(nativeEvent.data); } catch { return; }
+    if (!data) return;
+    if (data.type === 'EXIT' && Platform.OS === 'android') {
+      Alert.alert('Close SonicAM?', '', [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Exit', onPress: () => BackHandler.exitApp() }
+        { text: 'Close', onPress: () => BackHandler.exitApp() },
       ]);
-      return true;
-    };
-
-    const backHandler = BackHandler.addEventListener('hardwareBackPress', onBackPress);
-    return () => backHandler.remove();
-  }, [canGoBack]);
-
-  // External Link Interceptor (Opens Spotify, Apple Music, YouTube, Shazam in native apps)
-  const handleShouldStartLoad = (request) => {
-    const { url } = request;
-
-    if (
-      url === 'about:blank' ||
-      url.startsWith('data:') ||
-      url.startsWith('blob:') ||
-      url === CLOUD_BACKEND_URL ||
-      url === `${CLOUD_BACKEND_URL}/`
-    ) {
-      return true;
+    } else if (data.type === 'CANCEL_SOCIAL') {
+      if (lookup.current?.id === data.id) lookup.current?.controller.abort();
+    } else if (data.type === 'LOOKUP_SOCIAL' && Number.isSafeInteger(data.id)) {
+      lookup.current?.controller.abort();
+      const job = { controller: new AbortController(), id: data.id };
+      lookup.current = job;
+      const timeout = setTimeout(() => job.controller.abort(), 14500);
+      try {
+        const song = await resolveSocialCredit(data.target, job.controller.signal);
+        if (job !== lookup.current || job.controller.signal.aborted) return;
+        const detail = JSON.stringify({ id: job.id, song });
+        webView.current?.injectJavaScript(
+          'window.dispatchEvent(new CustomEvent("sonicam-social", {detail:' + detail + '})); true;'
+        );
+      } finally {
+        clearTimeout(timeout);
+        if (job === lookup.current) lookup.current = null;
+      }
+    } else if (data.type === 'LOAD_AUDIO_READER') {
+      webView.current?.injectJavaScript(AUDIO_READER);
+    } else if (data.type === 'PASTE') {
+      // The WebView Clipboard API is unavailable on many Android versions.
+      const text = await Clipboard.getStringAsync().catch(() => '');
+      webView.current?.injectJavaScript(
+        `window.dispatchEvent(new CustomEvent("sonicam-paste", {detail: ${JSON.stringify(text.slice(0, 8192))}})); true;`
+      );
+    } else if (data.type === 'SHARE' && typeof data.message === 'string') {
+      Share.share({ message: data.message }).catch(() => Alert.alert('Unable to share this song'));
     }
-
-    Linking.openURL(url).catch(() => {});
-    return false;
   };
 
   return (
     <SafeAreaProvider>
       <StatusBar barStyle="light-content" backgroundColor="#0c0907" />
-
-      <SafeAreaView style={styles.safeArea}>
-        <View style={styles.container}>
+      <SafeAreaView style={styles.container}>
+        {failed ? (
+          <View style={styles.recovery}>
+            <Text style={styles.text}>SonicAM couldn’t open. Reload the app or update Android System WebView.</Text>
+            <Pressable style={styles.retry} accessibilityRole="button" onPress={() => {
+              setGeneration(value => value + 1);
+              setFailed(false);
+            }}>
+              <Text style={styles.label}>Reload SonicAM</Text>
+            </Pressable>
+            <Pressable accessibilityRole="link" style={styles.browserLink} onPress={() => {
+              Linking.openURL(source.baseUrl).catch(() => Alert.alert('Unable to open a browser'));
+            }}>
+              <Text style={styles.text}>Open in browser</Text>
+            </Pressable>
+          </View>
+        ) : (
           <WebView
-            ref={webViewRef}
-            source={{ html: BUNDLED_HTML, baseUrl: CLOUD_BACKEND_URL }}
-            style={styles.webView}
-            injectedJavaScriptBeforeContentLoaded={injectedJavaScriptBeforeContentLoaded}
-            injectedJavaScript={injectedJavaScript}
-            onMessage={handleMessage}
-            mediaPlaybackRequiresUserAction={false}
-            allowsInlineMediaPlayback={true}
-            mediaCapturePermissionGrantType="grant"
-            allowFileAccess={true}
-            allowFileAccessFromFileURLs={true}
-            allowUniversalAccessFromFileURLs={true}
-            mixedContentMode="always"
-            textZoom={100}
-            setSupportMultipleWindows={false}
-            javaScriptCanOpenWindowsAutomatically={true}
-            userAgent="SonicAMMobile/1.2.5"
-            domStorageEnabled={true}
-            javaScriptEnabled={true}
-            androidHardwareAccelerationDisabled={false}
+            key={generation}
+            ref={webView}
+            style={styles.container}
+            source={source}
+            startInLoadingState
+            renderLoading={() => (
+              <View style={[StyleSheet.absoluteFill, styles.recovery, styles.container]}>
+                <ActivityIndicator color="#e5a950" />
+                <Text style={styles.text}>Opening SonicAM…</Text>
+              </View>
+            )}
+            androidLayerType={generation ? 'software' : 'none'}
             originWhitelist={['*']}
-            onNavigationStateChange={(navState) => {
-              setCanGoBack(navState.canGoBack);
-            }}
-            onShouldStartLoadWithRequest={handleShouldStartLoad}
-            onError={(syntheticEvent) => {
-              console.warn('WebView error event:', syntheticEvent.nativeEvent);
-            }}
-            onHttpError={(syntheticEvent) => {
-              console.warn('WebView HTTP error:', syntheticEvent.nativeEvent.statusCode);
-            }}
+            onMessage={handleMessage}
+            onLoadStart={() => lookup.current?.controller.abort()}
+            onShouldStartLoadWithRequest={shouldNavigate}
+            onError={() => setFailed(true)}
+            onRenderProcessGone={() => setFailed(true)}
+            onContentProcessDidTerminate={() => setFailed(true)}
+            allowsInlineMediaPlayback
+            mediaPlaybackRequiresUserAction={false}
+            setSupportMultipleWindows={false}
+            mixedContentMode="never"
+            domStorageEnabled
+            javaScriptEnabled
+            applicationNameForUserAgent="SonicAM/1.3.2"
           />
-        </View>
+        )}
       </SafeAreaView>
     </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: '#0c0907',
-  },
-  container: {
-    flex: 1,
-    backgroundColor: '#0c0907',
-  },
-  webView: {
-    flex: 1,
-    backgroundColor: '#0c0907',
-  },
+  container: { flex: 1, backgroundColor: '#0c0907' },
+  recovery: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 32 },
+  text: { color: '#faf5ed', fontSize: 17, textAlign: 'center', marginBottom: 20 },
+  retry: { padding: 16, borderRadius: 12, backgroundColor: '#e5a950' },
+  browserLink: { padding: 16 },
+  label: { fontWeight: '700', color: '#0c0907' },
 });

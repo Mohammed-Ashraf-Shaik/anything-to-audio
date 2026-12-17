@@ -28,6 +28,7 @@ class SonicVisualizer {
       this._resizeObserver = new ResizeObserver(() => this.resizeCanvas());
       this._resizeObserver.observe(this.canvas);
     }
+    this.reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     this.startLoop();
   }
 
@@ -118,29 +119,36 @@ class SonicVisualizer {
     const statusLabel = document.getElementById('visualizerStatus');
     if (!statusLabel) return;
 
+    const mobile = window.SONICAM_IS_MOBILE_APP;
+    statusLabel.parentElement.classList.toggle('hidden', Boolean(mobile && mode === 'idle'));
     switch (mode) {
       case 'mic':
-        statusLabel.textContent = 'LIVE MIC SPECTRUM (ACTIVE)';
+        statusLabel.textContent = mobile ? 'LISTENING' : 'LIVE MIC SPECTRUM (ACTIVE)';
         statusLabel.style.color = 'var(--neon-cyan)';
         break;
       case 'analyzing':
-        statusLabel.textContent = 'ANALYZING ACOUSTIC LANDMARKS';
+        statusLabel.textContent = mobile ? 'SEARCHING' : 'ANALYZING ACOUSTIC LANDMARKS';
         statusLabel.style.color = '#fbbf24';
         break;
       case 'playback':
       case 'playback-sim':
-        statusLabel.textContent = 'PREVIEW AUDIO SPECTRUM';
+        statusLabel.textContent = mobile ? 'PREVIEW' : 'PREVIEW AUDIO SPECTRUM';
         statusLabel.style.color = '#f59e0b';
         break;
       default:
-        statusLabel.textContent = 'IDLE SPECTRUM';
+        statusLabel.textContent = mobile ? '' : 'IDLE SPECTRUM';
         statusLabel.style.color = 'var(--text-muted)';
     }
   }
 
   startLoop() {
-    const render = () => {
-      this.draw();
+    let lastUpdate = -Infinity;
+    const render = (now = 0) => {
+      const delay = this.reduceMotion.matches ? 500 : this.mode === 'idle' ? 65 : 30;
+      if (!document.hidden && now - lastUpdate >= delay) {
+        this.draw();
+        lastUpdate = now;
+      }
       this.animationId = requestAnimationFrame(render);
     };
     render();
@@ -187,9 +195,9 @@ class SonicVisualizer {
     }
   }
 
-  drawAmbientWaves() {
+  drawWebWaves() {
     const { ctx, displayWidth, displayHeight } = this;
-    this.phase += 0.025;
+    if (!this.reduceMotion.matches) this.phase += 0.025;
 
     const centerY = displayHeight / 2;
     for (let w = 0; w < 2; w++) {
@@ -218,6 +226,33 @@ class SonicVisualizer {
       }
       ctx.stroke();
     }
+  }
+
+  drawAmbientWaves() {
+    if (!window.SONICAM_IS_MOBILE_APP) return this.drawWebWaves();
+    const { ctx, displayWidth: width, displayHeight: height } = this;
+    if (!this.reduceMotion.matches) this.phase += 0.045;
+    const count = Math.floor(width / 5);
+    const gradient = ctx.createLinearGradient(0, 0, width, 0);
+    gradient.addColorStop(0, '#704021');
+    gradient.addColorStop(0.28, '#de8635');
+    gradient.addColorStop(0.5, '#ffda91');
+    gradient.addColorStop(0.72, '#de8635');
+    gradient.addColorStop(1, '#704021');
+    ctx.strokeStyle = gradient;
+    ctx.lineWidth = 2.8;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    for (let i = 0; i < count; i++) {
+      const t = (i + 0.5) / count;
+      const envelope = Math.pow(Math.sin(t * Math.PI), 1.5);
+      const pulse = 0.6 + 0.4 * Math.sin(t * 33 + this.phase);
+      const texture = 0.3 + 0.7 * Math.abs(Math.sin(i * 1.77 + Math.sin(i * 3.9)));
+      const size = 0.8 + height * 0.46 * envelope * pulse * texture;
+      ctx.moveTo(width * t, height / 2 - size);
+      ctx.lineTo(width * t, height / 2 + size);
+    }
+    ctx.stroke();
   }
 
   drawAnalyzingSweep() {

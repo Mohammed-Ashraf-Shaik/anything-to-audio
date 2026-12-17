@@ -177,7 +177,7 @@ class TestSongRecognizer(unittest.TestCase):
             }
             calls = []
 
-            async def _mock_recognize(path):
+            async def _mock_recognize(path, proxy=None):
                 calls.append(path)
                 if len(calls) == 1:
                     return {"matches": []}

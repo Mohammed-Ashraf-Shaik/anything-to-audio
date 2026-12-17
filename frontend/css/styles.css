@@ -245,6 +245,7 @@ img, svg, canvas {
 }
 
 .system-badge {
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -2358,64 +2359,6 @@ img, svg, canvas {
   transform: translateY(-2px);
 }
 
-/* Standalone Mobile App Overrides (Active ONLY inside Android APK) */
-body.is-mobile-app #btnDirectDownloadApk,
-body.is-mobile-app .hero-apk-badge-wrapper,
-body.is-mobile-app .hero-apk-badge,
-body.is-mobile-app a[href*="SonicAM.apk"],
-body.is-mobile-app .footer-link[href*="SonicAM.apk"],
-body.is-mobile-app a[href*="github.com"],
-body.is-mobile-app a[href*="huggingface.co"],
-body.is-mobile-app .footer-links,
-body.is-mobile-app .dev-link {
-  display: none !important;
-  visibility: hidden !important;
-  height: 0 !important;
-  max-height: 0 !important;
-  margin: 0 !important;
-  padding: 0 !important;
-  overflow: hidden !important;
-  pointer-events: none !important;
-}
-
-/* Unique Mobile App Branding (APK Exclusive) */
-.mobile-app-branding {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.75rem 0;
-}
-
-.mobile-app-badge-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.4rem 1.1rem;
-  border-radius: var(--radius-pill);
-  background: rgba(229, 169, 80, 0.12);
-  border: 1px solid rgba(229, 169, 80, 0.35);
-  color: #e5a950;
-  font-size: 0.84rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.pulse-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--neon-cyan);
-  box-shadow: 0 0 8px var(--neon-cyan);
-  animation: pulseLight 1.8s infinite;
-}
-
-.mobile-version-tag {
-  color: var(--text-muted);
-  font-size: 0.78rem;
-}
-
 @keyframes pulseLight {
   0% { transform: scale(0.9); opacity: 0.6; }
   50% { transform: scale(1.3); opacity: 1; }
@@ -2731,4 +2674,24 @@ body.is-mobile-app .dev-link {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+button:focus-visible, a:focus-visible {
+  outline: 2px solid #ffda91;
+  outline-offset: 2px;
+}
+
+.result-section, .notfound-section, .pipeline-section {
+  scroll-margin-top: 5.5rem;
+}
+
+.song-info-container, .song-title-row, .meta-pills-row, .meta-pill, .lyrics-accordion {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }

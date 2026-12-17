@@ -3,6 +3,7 @@ import re
 import html
 import json
 import time
+import unicodedata
 import uuid
 import wave
 import shutil
@@ -15,8 +16,11 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple, List
 
+import aiohttp
 import yt_dlp
+from backend.social_credits import credit_result, resolve_credit, social_target, youtube_credit
 from backend.config import (
+    ALLOWED_EXTENSIONS,
     FFMPEG_PATH,
     FFPROBE_PATH,
     TEMP_DIR,
@@ -28,7 +32,7 @@ logger = logging.getLogger("SonicAM.MediaProcessor")
 
 # Declarative platform matching table (domain patterns -> platform hint)
 PLATFORM_HINTS: Tuple[Tuple[Tuple[str, ...], str], ...] = (
-    (("youtube.com", "youtu.be"), "youtube"),
+    (("youtube.com", "youtu.be", "youtube-nocookie.com"), "youtube"),
     (("instagram.com", "instagr.am"), "instagram"),
     (("tiktok.com",), "tiktok"),
     (("twitter.com", "x.com", "t.co"), "twitter"),
@@ -78,10 +82,25 @@ TRACKING_QUERY_PARAMS = {
     "is_from_webapp", "sender_device", "rdid", "share_url",
 }
 
-DIRECT_MEDIA_EXTENSIONS = (
-    ".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi",
-    ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".opus", ".aac", ".m3u8",
-)
+DIRECT_MEDIA_EXTENSIONS = tuple(f".{ext}" for ext in ALLOWED_EXTENSIONS) + (".m3u8",)
+
+
+def catalog_tokens(value: str) -> set[str]:
+    """Fold Latin accents without throwing away Indic vowels or other scripts."""
+    chars = []
+    latin = False
+    for char in unicodedata.normalize("NFD", (value or "").casefold()):
+        if unicodedata.category(char).startswith("M"):
+            if not latin:
+                chars.append(char)
+        elif char.isalnum():
+            latin = "LATIN" in unicodedata.name(char, "")
+            chars.append(char)
+        else:
+            chars.append(" ")
+            latin = False
+    return set(unicodedata.normalize("NFC", "".join(chars)).split())
+
 
 NOISE_TITLE_TAGS = (
     "Official Music Video", "Official Video", "Official Audio", "Music Video",
@@ -188,6 +207,10 @@ def _is_disallowed_ip(ip_str: str) -> bool:
         return True
 
 
+class CatalogUnavailable(RuntimeError):
+    """No catalog returned a usable response to an explicit search."""
+
+
 class MediaProcessor:
     @staticmethod
     def generate_temp_path(extension: str = "wav") -> Path:
@@ -291,13 +314,16 @@ class MediaProcessor:
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
             return process.returncode, stdout, stderr
-        except asyncio.TimeoutError:
-            try:
-                process.kill()
-                await process.communicate()
-            except Exception:
-                pass
-            raise RuntimeError(f"Media processing timed out after {timeout}s.")
+        except (asyncio.TimeoutError, asyncio.CancelledError) as error:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+            await process.communicate()
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            raise RuntimeError(f"Media processing timed out after {timeout}s.") from error
 
     @classmethod
     async def probe_media_metadata(cls, input_path: Path) -> Dict[str, Any]:
@@ -388,68 +414,34 @@ class MediaProcessor:
         Extract audio from any video/audio file into normalized 44.1kHz 16-bit WAV.
         Works with MP4, MKV, MOV, WEBM, MP3, M4A, FLAC, OGG, etc.
         """
-        output_wav = cls.generate_temp_path("wav")
         ffmpeg_bin = FFMPEG_PATH or "ffmpeg"
-
-        cmd1 = [
-            ffmpeg_bin,
-            "-y",
-            "-ss", str(start_time),
-            "-i", str(input_path),
-            "-map", "0:a:0?",
-            "-t", str(duration),
-            "-vn",
-            "-acodec", "pcm_s16le",
-            "-ar", "44100",
-            "-ac", "2",
-            str(output_wav),
-        ]
-
-        logger.info(f"Extracting audio using FFmpeg: {' '.join(cmd1)}")
-        returncode, _, stderr = await cls._run_subprocess(cmd1)
-        err_msg = stderr.decode(errors="replace")
-
-        no_audio_markers = (
-            "does not contain any stream",
-            "matches no streams",
-            "no audio stream",
-            "output file #0 does not contain any stream",
-        )
-        if returncode != 0 and any(s in err_msg.lower() for s in no_audio_markers):
-            cls.cleanup_file(output_wav)
-            raise ValueError("This video file does not contain an audio track. Please upload a video with sound.")
-
-        # Fallback attempt: output seek without -map if fast seek failed
-        if returncode != 0 or not output_wav.exists() or output_wav.stat().st_size <= 44:
-            logger.warning(f"Fast seek extraction failed (code {returncode}), attempting output seek fallback...")
-            cls.cleanup_file(output_wav)
-            cmd2 = [
-                ffmpeg_bin,
-                "-y",
-                "-i", str(input_path),
-                "-ss", str(start_time),
-                "-t", str(duration),
-                "-vn",
-                "-acodec", "pcm_s16le",
-                "-ar", "44100",
-                "-ac", "2",
-                str(output_wav),
-            ]
-            returncode, _, stderr = await cls._run_subprocess(cmd2)
-            err_msg = stderr.decode(errors="replace")
-
-        if returncode != 0:
-            cls.cleanup_file(output_wav)
-            if any(s in err_msg.lower() for s in no_audio_markers):
-                raise ValueError("This video file does not contain an audio track. Please upload a video with sound.")
-            raise RuntimeError(f"Audio extraction failed: {err_msg[-300:]}")
-
-        if not output_wav.exists() or output_wav.stat().st_size <= 44:
-            cls.cleanup_file(output_wav)
-            raise RuntimeError("FFmpeg generated empty audio output from uploaded media.")
-
-        logger.info(f"Audio extracted successfully to {output_wav} ({output_wav.stat().st_size} bytes)")
-        return output_wav
+        # Seek before the input first. Some containers only support output seeking.
+        for fast_seek in (True, False):
+            output_wav = cls.generate_temp_path("wav")
+            seek = ["-ss", str(start_time)] if start_time else []
+            cmd = [ffmpeg_bin, "-v", "error", "-nostdin", "-y"]
+            if fast_seek:
+                cmd.extend(seek)
+            cmd.extend(["-i", str(input_path)])
+            if fast_seek:
+                cmd.extend(["-map", "0:a:0?"])
+            else:
+                cmd.extend(seek)
+            cmd.extend(["-t", str(duration), "-vn", "-acodec", "pcm_s16le",
+                        "-ar", "44100", "-ac", "2", str(output_wav)])
+            keep = False
+            try:
+                code, _, stderr = await cls._run_subprocess(cmd)
+                if code == 0 and cls.get_wav_duration(output_wav) > 0:
+                    keep = True
+                    return output_wav
+                message = stderr.decode(errors="replace").lower()
+                if any(s in message for s in ("does not contain any stream", "matches no streams", "no audio stream")):
+                    raise ValueError("This video has no audio track. Choose a video with sound.")
+            finally:
+                if not keep:
+                    cls.cleanup_file(output_wav)
+        raise ValueError("Could not read audio from this file. Try a playable MP3, WAV, MP4 or WebM clip.")
 
     @staticmethod
     def normalize_video_url(raw_url: str) -> Tuple[str, bool, Optional[str]]:
@@ -458,55 +450,37 @@ class MediaProcessor:
         strip tracking parameters safely without destroying video IDs, and detect direct media streams.
         Returns (clean_url, is_direct_media, platform_hint).
         """
-        clean_match = re.search(r'https?://[^\s<>"\')\]]+', raw_url)
-        clean_url = clean_match.group(0).rstrip('.,;:') if clean_match else raw_url.strip()
-
+        match = re.search(r"""https?://[^\s<>"'\]]+""", raw_url, flags=re.I)
+        clean_url = match.group(0).rstrip(".,;:") if match else raw_url.strip()
+        if clean_url.endswith(")") and "(" not in clean_url:
+            clean_url = clean_url[:-1]
         parsed = urllib.parse.urlparse(clean_url)
-        host_lower = (parsed.hostname or "").lower()
-        platform_hint = None
-        for domains, hint in PLATFORM_HINTS:
-            if any(_host_matches_domain(host_lower, d) for d in domains):
-                platform_hint = hint
-                break
+        host = (parsed.hostname or "").lower()
+        platform = next((hint for domains, hint in PLATFORM_HINTS
+                         if any(_host_matches_domain(host, domain) for domain in domains)), None)
+        # Preserve media URLs byte-for-byte. Re-encoding a query, stripping
+        # empty values or removing 's' or 'ref' can invalidate a CDN link.
+        if parsed.path.lower().endswith(DIRECT_MEDIA_EXTENSIONS):
+            return clean_url, True, platform
 
-        # Case-insensitive normalization of YouTube mobile/music subdomains
-        if parsed.netloc:
-            netloc_lower = parsed.netloc.lower()
-            if netloc_lower in ("music.youtube.com", "m.youtube.com"):
+        if platform == "youtube":
+            if host in ("music.youtube.com", "m.youtube.com"):
                 parsed = parsed._replace(netloc="www.youtube.com")
-                clean_url = urllib.parse.urlunparse(parsed)
+            path_pattern = r"^/([\w-]+)" if _host_matches_domain(host, "youtu.be") else r"^/(?:shorts|embed|live)/([\w-]+)"
+            video = re.match(path_pattern, parsed.path, re.I)
+            if video:
+                params = urllib.parse.parse_qs(parsed.query)
+                query = {"v": video.group(1)}
+                if params.get("t"):
+                    query["t"] = params["t"][0]
+                return "https://www.youtube.com/watch?" + urllib.parse.urlencode(query), False, platform
 
-        # YouTube Shorts, youtu.be, embed, live -> canonical watch URL
-        shorts_match = re.search(r'(?:https?://)?(?:www\.|m\.)?youtube\.com/shorts/([a-zA-Z0-9_-]+)', clean_url, re.IGNORECASE)
-        if shorts_match:
-            clean_url = f"https://www.youtube.com/watch?v={shorts_match.group(1)}"
-        else:
-            youtu_match = re.search(r'(?:https?://)?youtu\.be/([a-zA-Z0-9_-]+)', clean_url, re.IGNORECASE)
-            if youtu_match:
-                qs = urllib.parse.parse_qs(urllib.parse.urlparse(clean_url).query)
-                t_param = f"&t={qs['t'][0]}" if "t" in qs else ""
-                clean_url = f"https://www.youtube.com/watch?v={youtu_match.group(1)}{t_param}"
-            else:
-                embed_or_live = re.search(r'youtube\.com/(?:embed|live)/([a-zA-Z0-9_-]+)', clean_url, re.IGNORECASE)
-                if embed_or_live:
-                    clean_url = f"https://www.youtube.com/watch?v={embed_or_live.group(1)}"
-
-        # Strip ONLY tracking query parameters while preserving essential resource params (e.g. Facebook ?v=...)
-        parsed_clean = urllib.parse.urlparse(clean_url)
-        if parsed_clean.query:
-            params = urllib.parse.parse_qsl(parsed_clean.query, keep_blank_values=False)
-            filtered = [
-                (k, v) for k, v in params
-                if k.lower() not in TRACKING_QUERY_PARAMS and not k.lower().startswith("utm_")
-            ]
-            clean_url = urllib.parse.urlunparse(
-                parsed_clean._replace(query=urllib.parse.urlencode(filtered))
-            )
-
-        url_path = clean_url.split("?")[0].lower()
-        is_direct = url_path.endswith(DIRECT_MEDIA_EXTENSIONS)
-
-        return clean_url, is_direct, platform_hint
+        if platform and parsed.query:
+            def keep(part: str) -> bool:
+                key = urllib.parse.unquote_plus(part.partition("=")[0]).lower()
+                return key not in TRACKING_QUERY_PARAMS and not key.startswith("utm_")
+            parsed = parsed._replace(query="&".join(p for p in parsed.query.split("&") if keep(p)))
+        return urllib.parse.urlunparse(parsed), False, platform
 
     @classmethod
     async def extract_audio_from_stream(
@@ -553,9 +527,12 @@ class MediaProcessor:
             logger.info(f"Direct stream demuxing via FFmpeg (reconnect={use_reconnect}): {' '.join(ffmpeg_cmd[:6])}...")
             try:
                 returncode, _, stderr = await cls._run_subprocess(ffmpeg_cmd)
-                if returncode == 0 and output_wav.exists() and output_wav.stat().st_size > 44:
+                if returncode == 0 and cls.get_wav_duration(output_wav) > 0:
                     return output_wav
                 last_err = stderr.decode(errors="replace")
+            except asyncio.CancelledError:
+                cls.cleanup_file(output_wav)
+                raise
             except Exception as exc:
                 last_err = str(exc)
             cls.cleanup_file(output_wav)
@@ -567,29 +544,21 @@ class MediaProcessor:
     def _score_catalog_hit(query: str, track_name: str, artist_name: str) -> int:
         """Score how well a catalog result matches the query; returns 0 if unrelated."""
         stop = {"the", "and", "for", "with", "from", "feat", "ft", "song", "music", "audio", "video", "official", "slowed", "reverb"}
-        q_tokens = {t for t in re.findall(r'[a-z0-9]{2,}', query.lower()) if t not in stop}
+        q_tokens = catalog_tokens(query)
+        q_tokens = q_tokens - stop or q_tokens
         if not q_tokens:
-            return 1
-        target = f"{track_name} {artist_name}".lower()
-        t_tokens = set(re.findall(r'[a-z0-9]{2,}', target))
-        overlap = len(q_tokens & t_tokens)
-        if overlap == 0:
-            # Allow ASCII-folded accent match (e.g., BALANCAR vs BALANÇAR)
-            import unicodedata
-            norm_q = {unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode() for t in q_tokens}
-            norm_t = unicodedata.normalize("NFKD", target).encode("ascii", "ignore").decode()
-            if not any(nt and nt in norm_t for nt in norm_q):
-                return 0
-            overlap = 1
-        # Require at least half of short query tokens (or >=2 for longer queries) to prevent random hits
-        min_req = 1 if len(q_tokens) <= 2 else max(2, len(q_tokens) // 2)
-        if overlap < min_req:
             return 0
-        exact_bonus = 3 if query.strip().lower() in track_name.lower() else 0
-        return overlap + exact_bonus
+        title_tokens = catalog_tokens(track_name)
+        target = title_tokens | catalog_tokens(artist_name)
+        overlap = len(q_tokens & target)
+        if overlap * 2 < len(q_tokens) or (len(q_tokens) > 1 and overlap < 2):
+            return 0
+        return overlap + (3 if q_tokens == title_tokens else 0)
 
     @classmethod
-    async def search_catalog_by_candidates(cls, candidates: List[str]) -> Optional[Dict[str, Any]]:
+    async def search_catalog_by_candidates(
+        cls, candidates: List[str], *, require_response: bool = False
+    ) -> Optional[Dict[str, Any]]:
         """
         Query iTunes Search API and Deezer Search API across ranked candidate queries,
         returning the strongest verified catalog match (with artwork + preview stream).
@@ -598,7 +567,7 @@ class MediaProcessor:
         seen = set()
         for q in candidates:
             q_s = re.sub(r'\s{2,}', ' ', str(q or "")).strip()
-            if len(q_s) < 2 or re.match(r'^https?://', q_s, re.IGNORECASE):
+            if not q_s or (len(q_s) < 2 and not require_response) or re.match(r'^https?://', q_s, re.IGNORECASE):
                 continue
             key = q_s.lower()
             if key not in seen:
@@ -611,13 +580,22 @@ class MediaProcessor:
         loop = asyncio.get_running_loop()
 
         def _search_sync() -> Optional[Dict[str, Any]]:
+            # Keep the whole search bounded when one or both providers are slow.
+            deadline = time.monotonic() + 12
+            answered = False
+            timeout = 6 if require_response else 4
             for query in clean_cands[:12]:
+                if time.monotonic() >= deadline:
+                    break
                 # 1. iTunes Search
                 try:
                     url = f"https://itunes.apple.com/search?term={urllib.parse.quote(query)}&entity=song&limit=4"
                     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req, timeout=5) as resp:
+                    with urllib.request.urlopen(req, timeout=max(0.1, min(timeout, deadline - time.monotonic()))) as resp:
                         data = json.loads(resp.read().decode())
+                        if not isinstance(data.get("results"), list):
+                            raise ValueError("Missing iTunes search results")
+                        answered = True
                         best_item = None
                         best_score = 0
                         for item in data.get("results", []):
@@ -640,11 +618,16 @@ class MediaProcessor:
                     logger.debug(f"iTunes catalog note for '{query}': {e}")
 
                 # 2. Deezer Search Fallback
+                if time.monotonic() >= deadline:
+                    break
                 try:
                     dz_url = f"https://api.deezer.com/search?q={urllib.parse.quote(query)}&limit=4"
                     req = urllib.request.Request(dz_url, headers={"User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req, timeout=5) as resp:
+                    with urllib.request.urlopen(req, timeout=max(0.1, min(timeout, deadline - time.monotonic()))) as resp:
                         dz_data = json.loads(resp.read().decode())
+                        if not isinstance(dz_data.get("data"), list):
+                            raise ValueError("Missing Deezer search results")
+                        answered = True
                         best_dz = None
                         best_score = 0
                         for item in dz_data.get("data", []):
@@ -669,6 +652,8 @@ class MediaProcessor:
                 except Exception as e:
                     logger.debug(f"Deezer catalog note for '{query}': {e}")
 
+            if require_response and not answered:
+                raise CatalogUnavailable("Music search is temporarily unavailable. Please try again.")
             return None
 
         return await loop.run_in_executor(None, _search_sync)
@@ -677,26 +662,24 @@ class MediaProcessor:
     async def resolve_youtube_fallback(cls, clean_url: str) -> Optional[Dict[str, Any]]:
         """
         Resilient multi-signal fallback for YouTube videos & Shorts when extraction faces blocks:
-        1. Inspects YouTube HTML for verified Content ID music tags AND full video description.
+        1. Checks the current video for an explicit music credit and description.
         2. Queries YouTube oEmbed + NoEmbed for canonical title/author/thumbnail.
-        3. Builds prioritized candidates from Content ID, description, concise title segments,
+        3. Builds prioritized candidates from the description, concise title segments,
            URL slugs, and thumbnail OCR, verifying against iTunes & Deezer catalogs.
         """
+        target = social_target(clean_url)
+        if not target or target.platform != "youtube":
+            return None
         loop = asyncio.get_running_loop()
 
         def _fetch_page_and_oembed():
             music_info = None
             raw_title = ""
             author = ""
-            thumbnail = ""
             description = ""
 
-            canonical_url = clean_url
-            vid_m = re.search(r'(?:v=|/shorts/|youtu\.be/|/v/|embed/|live/)([a-zA-Z0-9_-]{11})', clean_url)
-            vid_id = vid_m.group(1) if vid_m else None
-            if vid_id:
-                canonical_url = f"https://www.youtube.com/watch?v={vid_id}"
-                thumbnail = f"https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg"
+            canonical_url = "https://www.youtube.com/watch?v=" + target.id
+            thumbnail = f"https://i.ytimg.com/vi/{target.id}/hqdefault.jpg"
 
             try:
                 req = urllib.request.Request(canonical_url, headers=BROWSER_HEADERS)
@@ -715,39 +698,9 @@ class MediaProcessor:
                         if m_meta_d:
                             description = html.unescape(m_meta_d.group(1)).strip()
 
-                    m_attr = re.search(
-                        r'"imageStyle":"VIDEO_ATTRIBUTE_IMAGE_STYLE_SQUARE","title":"((?:\\.|[^"\\])*)","subtitle":"((?:\\.|[^"\\])*)"(?:,"secondarySubtitle":\{"content":"((?:\\.|[^"\\])*)"\})?',
-                        page_html,
-                    )
-                    if m_attr:
-                        music_info = {
-                            "title": _unescape_json_fragment(m_attr.group(1)).strip(),
-                            "artist": _unescape_json_fragment(m_attr.group(2)).strip(),
-                            "album": _unescape_json_fragment(m_attr.group(3)).strip() if m_attr.group(3) else None,
-                        }
-
-                    if not music_info:
-                        m_runs = re.search(r'"dialogMessages":\[\{"runs":(\[.*?\])\}\]', page_html)
-                        if m_runs:
-                            try:
-                                runs = json.loads(m_runs.group(1))
-                                song = artist = album = current_key = None
-                                for r in runs:
-                                    txt = r.get("text", "").strip().rstrip(":")
-                                    if txt in ("Song", "Artist", "Album", "Licensed to YouTube by", "Writers"):
-                                        current_key = txt
-                                    elif current_key and txt and txt != ":":
-                                        if current_key == "Song" and not song:
-                                            song = txt
-                                        elif current_key == "Artist" and not artist:
-                                            artist = txt
-                                        elif current_key == "Album" and not album:
-                                            album = txt
-                                        current_key = None
-                                if song:
-                                    music_info = {"title": song, "artist": artist, "album": album}
-                            except Exception:
-                                pass
+                    music_info = youtube_credit(page_html, target.id)
+                    if music_info:
+                        return music_info, raw_title, author, thumbnail, description
             except Exception as e:
                 logger.debug(f"YouTube HTML inspection note: {e}")
 
@@ -775,18 +728,9 @@ class MediaProcessor:
             return None
 
         if music_info:
-            clean_title = music_info["title"]
-            if music_info.get("artist"):
-                author = music_info["artist"]
-        else:
-            clean_title = _clean_video_title(raw_title, keep_separators=False)
-
+            return credit_result(target, music_info)
+        clean_title = _clean_video_title(raw_title, keep_separators=False)
         candidates: List[str] = []
-        if music_info:
-            if music_info.get("artist"):
-                candidates.append(f"{music_info['title']} {music_info['artist']}")
-            candidates.append(music_info["title"])
-
         # Priority: explicit song lines in description + concise pipe/dash segments from title
         desc_candidates = cls.extract_description_candidates(description)
         title_segments = _split_ranked_title_segments(raw_title) if raw_title else []
@@ -815,23 +759,13 @@ class MediaProcessor:
         if catalog_hit:
             track_name = catalog_hit["title"]
             artist_name = catalog_hit["artist"]
-            album_name = catalog_hit["album"] or (music_info.get("album") if music_info else "Single Release")
+            album_name = catalog_hit["album"] or "Single Release"
             genre_name = catalog_hit["genre"]
             release_date = catalog_hit["release_year"]
             preview_url = catalog_hit["preview_url"]
             cover_art = catalog_hit["cover_art"] or thumbnail
             apple_music = catalog_hit["apple_music"]
-            match_source = "content_id" if music_info else "catalog_lookup"
-        elif music_info:
-            track_name = music_info["title"]
-            artist_name = music_info.get("artist") or (author or "Music Artist")
-            album_name = music_info.get("album") or "Single Release"
-            genre_name = "Music"
-            release_date = None
-            preview_url = None
-            cover_art = thumbnail
-            apple_music = None
-            match_source = "content_id"
+            match_source = "catalog_lookup"
         else:
             # Never fabricate fake song names from unverified tutorial/clickbait video titles
             return None
@@ -861,24 +795,8 @@ class MediaProcessor:
             },
         }
 
-        if preview_url:
-            try:
-                preview_wav = await cls.extract_audio_from_stream(preview_url, start_time=0, duration=20)
-                if preview_wav.exists() and preview_wav.stat().st_size > 44:
-                    return {
-                        "wav_path": preview_wav,
-                        "source_info": {
-                            "source_title": raw_title or track_name,
-                            "source_uploader": author,
-                            "source_thumbnail": cover_art,
-                            "source_description": description[:1500] if description else None,
-                            "webpage_url": clean_url,
-                            "fallback_song": song_dict,
-                        },
-                    }
-            except Exception as e:
-                logger.warning(f"Preview extraction failed: {e}")
-
+        # The preview belongs to the catalog candidate. Fingerprinting it
+        # cannot verify which audio was in the original video.
         return {
             "direct_result": True,
             "resolved_song": {
@@ -1175,7 +1093,6 @@ class MediaProcessor:
         if not resolved:
             return None
 
-        preview_url = resolved.get("preview_url")
         song_dict = resolved["song_dict"]
         source_info = {
             "source_title": resolved["title"],
@@ -1184,14 +1101,6 @@ class MediaProcessor:
             "webpage_url": clean_url,
             "fallback_song": song_dict,
         }
-
-        if preview_url:
-            try:
-                preview_wav = await cls.extract_audio_from_stream(preview_url, start_time=0, duration=20)
-                if preview_wav.exists() and preview_wav.stat().st_size > 44:
-                    return {"wav_path": preview_wav, "source_info": source_info}
-            except Exception as e:
-                logger.warning(f"Music service preview extraction note: {e}")
 
         return {
             "direct_result": True,
@@ -1637,6 +1546,11 @@ class MediaProcessor:
                     variants.append((label, out_wav))
                 else:
                     cls.cleanup_file(out_wav)
+            except asyncio.CancelledError:
+                cls.cleanup_file(out_wav)
+                for _, previous in variants:
+                    cls.cleanup_file(previous)
+                raise
             except Exception:
                 cls.cleanup_file(out_wav)
         return variants
@@ -1666,6 +1580,31 @@ class MediaProcessor:
         return info, extracted_info
 
     @classmethod
+    async def _instagram_audio(cls, streams, start_time, duration):
+        """Read only the public MP4 candidates from the matching Instagram embed."""
+        limit = 32 * 1024 * 1024
+        async with aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=12),
+                                         cookie_jar=aiohttp.DummyCookieJar()) as session:
+            for url in streams:
+                temp = cls.generate_temp_path("mp4")
+                try:
+                    await cls.validate_public_url_async(url)
+                    async with session.get(url, allow_redirects=False) as response:
+                        if response.status != 200 or (response.content_length or 0) > limit:
+                            continue
+                        with temp.open("wb") as handle:
+                            async for chunk in response.content.iter_chunked(65536):
+                                if handle.tell() + len(chunk) > limit:
+                                    raise ValueError("Remote video exceeded the clip budget.")
+                                handle.write(chunk)
+                    return await cls.extract_audio_from_file(temp, start_time, duration)
+                except (ValueError, OSError, RuntimeError, aiohttp.ClientError, asyncio.TimeoutError):
+                    logger.debug("No playable audio in this Instagram slide.")
+                finally:
+                    cls.cleanup_file(temp)
+        return None
+
+    @classmethod
     async def extract_audio_from_url(
         cls,
         url: str,
@@ -1681,6 +1620,26 @@ class MediaProcessor:
         clean_url, is_direct, platform_hint = cls.normalize_video_url(url)
         await cls.validate_public_url_async(clean_url)
         logger.info(f"Normalized URL: {clean_url} (direct: {is_direct}, platform: {platform_hint})")
+
+        # Preserve the original route for Shorts and Instagram shared links.
+        if platform_hint in ("youtube", "instagram") and not is_direct:
+            target = social_target(url)
+            if target and (result := await resolve_credit(target, BROWSER_HEADERS)):
+                if result.get("direct_result"):
+                    return None, result
+                cue = result.get("query", "")
+                if result.get("streams"):
+                    audio = await cls._instagram_audio(result["streams"], start_time, duration)
+                    if audio:
+                        return audio, {"source_description": "Song: " + cue if cue else "", "platform": "instagram"}
+                if cue:
+                    hit = await cls.search_catalog_by_candidates([cue])
+                    if hit:
+                        terms = catalog_tokens(cue)
+                        title_words = catalog_tokens(hit["title"])
+                        words = title_words | catalog_tokens(hit["artist"])
+                        if terms & title_words and len(terms & words) >= 0.8 * len(terms):
+                            return None, credit_result(target, hit, "catalog_lookup")
 
         # Tier 0: Direct Media URL (MP4, WEBM, MOV, MP3, HLS .m3u8, etc.)
         if is_direct:
@@ -1726,8 +1685,9 @@ class MediaProcessor:
             },
             "quiet": True,
             "no_warnings": True,
-            "socket_timeout": 20,
-            "retries": 3,
+            "socket_timeout": 8,
+            "retries": 1,
+            "extractor_retries": 1,
         }
 
         try:
