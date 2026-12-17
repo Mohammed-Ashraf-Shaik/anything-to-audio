@@ -1,0 +1,78 @@
+name: Verify SonicAM preview on Android
+on:
+  push:
+    branches: [test/sonicam-1.3.2-device]
+permissions:
+  actions: read
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [28, 34]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50115925881
+          name: SonicAM-preview
+      - name: Check exact release binary
+        run: echo '0dc4ce2d31718e72a8a63eb845f90a9bff748ac463d498188add0ba94d3a55bb  SonicAM-Preview.apk' | sha256sum --check
+      - name: Start clean Android emulator
+        env:
+          API: ${{ matrix.api }}
+        run: |
+          set -eu
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          image="system-images;android-$API;google_apis;x86_64"
+          sdkmanager --install "$image" "emulator" "platform-tools" >/dev/null
+          echo no | avdmanager create avd -f -n sonic -k "$image" --device pixel
+          adb start-server
+          emulator -avd sonic -no-window -no-boot-anim -no-audio -no-snapshot -gpu swiftshader_indirect -accel on -no-metrics > /tmp/emulator.log 2>&1 &
+          timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done' || { tail /tmp/emulator.log; exit 1; }
+          adb shell input keyevent 82
+          adb shell wm dismiss-keyguard
+      - name: Launch APK and check the link and file tabs
+        run: |
+          set -eu
+          package=com.ashraf.sonicam.preview.v1_3_2
+          adb install -r SonicAM-Preview.apk
+          adb logcat -c
+          adb shell am start -W -n "$package/.MainActivity"
+          dump() {
+            adb shell uiautomator dump /sdcard/window.xml >/dev/null && adb exec-out cat /sdcard/window.xml > /tmp/window.xml
+          }
+          for i in $(seq 1 10); do
+            sleep 3
+            dump && grep -Eiq 'Identify song|Use a link|Link, song or artist|Explore sources' /tmp/window.xml && break
+          done
+          adb shell pidof "$package"
+          python3 - <<'PY'
+          from xml.etree import ElementTree as ET
+          import re, subprocess
+          root=ET.parse('/tmp/window.xml')
+          labels=[(el.get('text') or el.get('content-desc') or '',el.get('bounds')) for el in root.iter('node')]
+          print(labels[:55],flush=True)
+          assert any(re.search('Identify song|Use a link|Link, song or artist|Explore sources',s,re.I) for s,_ in labels)
+          for text,bounds in labels:
+              if re.match(r'^(upload )?file\b',text.strip(),re.I):
+                  x,y,x2,y2=map(int,re.findall(r'\d+',bounds))
+                  if x2>x and y2>y:
+                      subprocess.run(['adb','shell','input','tap',str((x+x2)//2),str((y+y2)//2)],check=True)
+                      break
+          else:
+              raise AssertionError('File tab not visible')
+          PY
+          sleep 2
+          dump
+          grep -Eio 'Browse files|Choose a video or audio file|Choose a file|Extract Audio' /tmp/window.xml
+          adb shell pidof "$package"
+      - name: Check for app and WebView errors
+        if: always()
+        run: |
+          adb logcat -d -s AndroidRuntime:E ReactNativeJS:E chromium:E | tail -25
+          adb emu kill || true
