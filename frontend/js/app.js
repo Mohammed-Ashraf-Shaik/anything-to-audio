@@ -430,6 +430,42 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
+  async function lookupInstagram(source, signal) {
+    let unmatched = null;
+    if (source.streams && source.streams.length) {
+      setProgress('Checking the post for audio…');
+      await loadAudioReader(signal);
+      for (const url of source.streams.slice(0, 3)) {
+        SonicAPI.checkCancelled(signal);
+        if (!window.sonicamAudioClip) break;
+        try {
+          const clip = await window.sonicamAudioClip(url, signal);
+          if (!clip || clip.size < 1000) continue;
+          const body = new FormData();
+          body.append('file', clip, clip.name);
+          setProgress('Identifying the audio in this post…');
+          const result = await SonicAPI.recognize('/api/recognize/file', { method: 'POST', body }, signal, clip.size);
+          if (result.matched && result.match_source === 'acoustic_fingerprint') return result;
+          if (!result.matched) unmatched = result;
+        } catch (_) {
+          SonicAPI.checkCancelled(signal);
+        }
+      }
+    }
+    if (source.query) {
+      setProgress('Checking catalog information…');
+      try {
+        const result = await lookupCatalog(source.query, signal, true);
+        if (result.matched) return result;
+      } catch (_) {
+        SonicAPI.checkCancelled(signal);
+      }
+    }
+    // A completed fingerprint scan already checked the clip. Avoid submitting
+    // the same post again after a genuine no-match response.
+    return unmatched;
+  }
+
   function submitUrlRecognition() {
     const raw = urlInput.value.trim();
     if (!raw) {
@@ -448,10 +484,14 @@ document.addEventListener('DOMContentLoaded', () => {
       if (target && target.collection) {
         throw new Error('Share one video, Short or Reel from this page to identify its music.');
       }
-      const song = await SonicAPI.nativeCredit(target, signal);
+      const media = await SonicAPI.nativeCredit(target, signal);
       SonicAPI.checkCancelled(signal);
-      if (song && song.title && song.artist) {
-        return { success: true, matched: true, match_source: 'content_id', song };
+      if (media && media.title && media.artist) {
+        return { success: true, matched: true, match_source: 'content_id', song: media };
+      }
+      if (media && target.platform === 'instagram') {
+        const result = await lookupInstagram(media, signal);
+        if (result) return result;
       }
       try {
         const result = await SonicAPI.recognize('/api/recognize/url', {
@@ -994,7 +1034,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return null;
   }
 
-  async function lookupCatalog(title, signal) {
+  async function lookupCatalog(title, signal, fromCaption = false) {
     const url = 'https://itunes.apple.com/search?entity=song&limit=5&term=' + encodeURIComponent(title);
     const response = await SonicAPI.requestJSON(url, {}, signal);
     const tokens = text => String(text).normalize('NFC').toLowerCase().split(/[\s.,/()—&:|"-]+/).filter(Boolean);
@@ -1005,6 +1045,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!item.trackName || !item.artistName) continue;
       const target = new Set(tokens(item.trackName + ' ' + item.artistName));
       const score = [...terms].filter(term => target.has(term)).length;
+      if (fromCaption && (score < Math.ceil(terms.size * 0.8) ||
+          !tokens(item.trackName).some(word => terms.has(word)))) continue;
       if (score >= Math.ceil(terms.size * 0.6) && score > bestScore) {
         bestScore = score;
         best = item;

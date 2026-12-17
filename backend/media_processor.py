@@ -16,6 +16,7 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, Any, Optional, Tuple, List
 
+import aiohttp
 import yt_dlp
 from backend.social_credits import credit_result, resolve_credit, social_target, youtube_credit
 from backend.config import (
@@ -1579,6 +1580,31 @@ class MediaProcessor:
         return info, extracted_info
 
     @classmethod
+    async def _instagram_audio(cls, streams, start_time, duration):
+        """Read only the public MP4 candidates from the matching Instagram embed."""
+        limit = 32 * 1024 * 1024
+        async with aiohttp.ClientSession(trust_env=True, timeout=aiohttp.ClientTimeout(total=12),
+                                         cookie_jar=aiohttp.DummyCookieJar()) as session:
+            for url in streams:
+                temp = cls.generate_temp_path("mp4")
+                try:
+                    await cls.validate_public_url_async(url)
+                    async with session.get(url, allow_redirects=False) as response:
+                        if response.status != 200 or (response.content_length or 0) > limit:
+                            continue
+                        with temp.open("wb") as handle:
+                            async for chunk in response.content.iter_chunked(65536):
+                                if handle.tell() + len(chunk) > limit:
+                                    raise ValueError("Remote video exceeded the clip budget.")
+                                handle.write(chunk)
+                    return await cls.extract_audio_from_file(temp, start_time, duration)
+                except (ValueError, OSError, RuntimeError, aiohttp.ClientError, asyncio.TimeoutError):
+                    logger.debug("No playable audio in this Instagram slide.")
+                finally:
+                    cls.cleanup_file(temp)
+        return None
+
+    @classmethod
     async def extract_audio_from_url(
         cls,
         url: str,
@@ -1599,7 +1625,21 @@ class MediaProcessor:
         if platform_hint in ("youtube", "instagram") and not is_direct:
             target = social_target(url)
             if target and (result := await resolve_credit(target, BROWSER_HEADERS)):
-                return None, result
+                if result.get("direct_result"):
+                    return None, result
+                cue = result.get("query", "")
+                if result.get("streams"):
+                    audio = await cls._instagram_audio(result["streams"], start_time, duration)
+                    if audio:
+                        return audio, {"source_description": "Song: " + cue if cue else "", "platform": "instagram"}
+                if cue:
+                    hit = await cls.search_catalog_by_candidates([cue])
+                    if hit:
+                        terms = catalog_tokens(cue)
+                        title_words = catalog_tokens(hit["title"])
+                        words = title_words | catalog_tokens(hit["artist"])
+                        if terms & title_words and len(terms & words) >= 0.8 * len(terms):
+                            return None, credit_result(target, hit, "catalog_lookup")
 
         # Tier 0: Direct Media URL (MP4, WEBM, MOV, MP3, HLS .m3u8, etc.)
         if is_direct:

@@ -177,11 +177,15 @@ const SonicAPI = (() => {
       if (/^\/(?:@|channel\/|c\/|user\/|playlist$)/i.test(path)) return { collection: true };
     }
     if (['instagram.com', 'm.instagram.com', 'instagr.am'].includes(host)) {
-      const post = path.match(/^\/(share(?:\/(?:reel|p))?|(?:[\w.]+\/)?(?:reels?|tv|p))\/([\w-]{5,32})$/i);
+      const clean = path.replace(/\/embed(?:\/captioned)?$/, '');
+      const post = clean.match(/^\/(share(?:\/(?:reel|p))?|(?:[\w.]+\/)?(?:reels?|tv|p))\/([\w-]{5,32})$/i);
       if (post) {
         const route = post[1].toLowerCase();
         const kind = route.startsWith('share') ? route : route.split('/').pop().replace('reels', 'reel');
-        return { platform: 'instagram', kind, id: post[2] };
+        const target = { platform: 'instagram', kind, id: post[2] };
+        const index = Number(url.searchParams.get('img_index'));
+        if (Number.isInteger(index) && index > 0 && index <= 20) target.index = index;
+        return target;
       }
       if (/^\/[\w.]+(?:\/reels)?$/.test(path)) return { collection: true };
     }

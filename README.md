@@ -26,7 +26,7 @@ An **Audio match** comes from fingerprinting. A **Suggested song** can come from
 
 ## Data handling
 
-For supported YouTube and Instagram links, Android first checks the public video or embed page on that platform for a music credit. It sends the media ID without tracking parameters and uses no account credentials. If no credit is available, it tries the recognition service. Other links, searches, selected media or extracted clips and submitted microphone recordings are sent to that service. The hosted app can retry on the other configured server. Recognition and enrichment use external music services. Recent results are stored locally and can be cleared from History. Only upload content you are comfortable sharing with those services.
+For supported YouTube and Instagram links, Android first checks the public video or embed page on that platform for a music credit. It sends the media ID without tracking parameters and uses no account credentials. For an uncredited public Instagram video, it can read audio from the post and submit a clip of up to 45 seconds. An Instagram carousel link with an explicit slide number selects that slide. Otherwise the app can try up to three public videos. Explicit song credits in captions can be checked against the music catalog. When these sources are unavailable, the app tries the recognition service with the shared link. Other links, searches, selected media or extracted clips and submitted microphone recordings are sent to that service. The hosted app can retry on the other configured server. Recognition and enrichment use external music services. Recent results are stored locally and can be cleared from History. Only upload content you are comfortable sharing with those services.
 
 ## Run the server
 

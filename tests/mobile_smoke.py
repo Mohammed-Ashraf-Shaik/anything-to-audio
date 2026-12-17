@@ -116,6 +116,62 @@ class TestMobile(unittest.TestCase):
             self.assertEqual(self.page.evaluate("calls.at(-1)"), {"platform": platform, "kind": kind, "id": key})
         self.assertFalse(self.posts)
 
+    def test_instagram_original_audio_uses_only_clipped_sound(self):
+        cdn = "https://video.example.cdninstagram.com/post.mp4?token=test"
+        with tempfile.TemporaryDirectory() as folder:
+            video = Path(folder) / "public.mp4"
+            subprocess.run([
+                "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=black:s=96x96:r=5",
+                "-f", "lavfi", "-i", "sine=frequency=440", "-t", "3", "-c:v", "mpeg4", "-c:a", "aac", str(video),
+            ], check=True)
+            self.page.route(cdn, lambda route: route.fulfill(
+                body=video.read_bytes(), content_type="video/mp4", headers={"access-control-allow-origin": "*"}))
+            self.page.evaluate("""([reader, cdn]) => {
+              window.ReactNativeWebView = {postMessage(raw) {
+                const {id, type, target} = JSON.parse(raw);
+                if (type === 'LOAD_AUDIO_READER') {
+                  const script = document.createElement('script');
+                  script.textContent = reader;
+                  document.head.appendChild(script);
+                  script.remove();
+                } else if (type === 'LOOKUP_SOCIAL') {
+                  window.selectedSlide = target.index;
+                  const detail = {id, song:{streams:[cdn], query:''}};
+                  window.dispatchEvent(new CustomEvent('sonicam-social', {detail}));
+                }
+              }};
+            }""", [self.reader, cdn])
+            self.page.fill("#urlInput", "https://instagram.com/p/abc123/?img_index=2")
+            self.page.click("#btnDetectUrl")
+            expect(self.page.locator("#matchStatusText")).to_have_text("Audio match")
+            self.assertEqual(self.page.evaluate("window.selectedSlide"), 2)
+            self.assertEqual(len(self.posts), 1)
+            self.assertTrue(self.posts[0].url.endswith("/api/recognize/file"))
+            part = self.post_file()
+            self.assertEqual(part.get_filename(), "clip.m4a")
+            types = subprocess.check_output(
+                ["ffprobe", "-loglevel", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", "-"],
+                input=part.get_payload(decode=True))
+            self.assertEqual(types.strip(), b"audio")
+
+    def test_instagram_caption_needs_catalog_confirmation(self):
+        self.page.evaluate("""() => {
+          window.ReactNativeWebView = {postMessage(raw) {
+            const {id} = JSON.parse(raw);
+            const detail = {id, song:{streams:[], query:'Snowman Sia'}};
+            window.dispatchEvent(new CustomEvent('sonicam-social', {detail}));
+          }};
+        }""")
+        self.page.route("https://itunes.apple.com/**", lambda route: route.fulfill(
+            json={"results": [{"trackName": "Chandelier", "artistName": "Sia"},
+                              {"trackName": "Snowman", "artistName": "Sia"}]},
+            headers={"access-control-allow-origin": "*"}))
+        self.page.fill("#urlInput", "https://instagram.com/reel/abc123/")
+        self.page.click("#btnDetectUrl")
+        expect(self.page.locator("#songTitle")).to_have_text("Snowman")
+        expect(self.page.locator("#matchStatusText")).to_have_text("Suggested song")
+        self.assertFalse(self.posts)
+
     def test_cancel_social_lookup_and_fallback(self):
         self.page.evaluate("""() => {
           window.calls = [];

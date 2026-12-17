@@ -79,6 +79,32 @@ class TestCreditParsers(unittest.TestCase):
         """
         subprocess.run(["node", "-e", code], cwd=ROOT, text=True, input=json.dumps(cases), check=True)
 
+    def test_original_audio_and_carousel_selection(self):
+        first = "https://scontent.example.cdninstagram.com/first.mp4?sig=A%2FB"
+        second = "https://video.example.fbcdn.net/second.mp4"
+        unsafe = "https://scontent.cdninstagram.com.example.org/other.mp4"
+        media = {
+            "shortcode": REEL,
+            "clips_music_attribution_info": {"song_name": "Original audio", "artist_name": "Creator",
+                                             "uses_original_audio": True},
+            "edge_sidecar_to_children": {"edges": [{"node": {"video_url": url}} for url in [first, second, unsafe]]},
+            "edge_media_to_caption": {"edges": [{"node": {"text": "My video\nSong: Snowman - Sia #music"}}]},
+        }
+        html = json.dumps({"contextJSON": json.dumps({"gql_data": {"shortcode_media": media}})})
+        self.assertEqual(social_target("https://instagram.com/p/Reel_ID-12/embed/?img_index=2").index, 2)
+        cases = [(None, [first, second]), (2, [second]), (3, [])]
+        for index, streams in cases:
+            self.assertEqual(instagram_credit(html, REEL, index), {"streams": streams, "query": "Snowman - Sia"})
+        code = """
+        const assert = require('node:assert/strict');
+        const native = require('./mobile/social-credits');
+        const [html, key, cases] = JSON.parse(require('fs').readFileSync(0));
+        for (const [index, streams] of cases) {
+          assert.deepEqual(native.instagramCredit(html, key, index), {streams, query:'Snowman - Sia'});
+        }
+        """
+        subprocess.run(["node", "-e", code], cwd=ROOT, text=True, input=json.dumps([html, REEL, cases]), check=True)
+
     def test_public_link_forms_and_host_boundaries(self):
         for url in ("https://youtu.be/abcdefghijk?si=foo", "https://music.youtube.com/watch?list=x&v=abcdefghijk",
                     "https://m.youtube.com/shorts/abcdefghijk", "https://www.youtube-nocookie.com/embed/abcdefghijk"):
