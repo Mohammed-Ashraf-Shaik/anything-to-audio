@@ -4,7 +4,7 @@ module.exports = ({ config }) => {
   if (process.env.SONICAM_VARIANT !== 'preview') return config;
   return {
     ...config,
-    name: 'SonicAM Preview',
-    android: { ...config.android, package: config.android.package + '.preview' },
+    name: 'SonicAM Preview ' + config.version,
+    android: { ...config.android, package: config.android.package + '.preview.v' + config.version.replace(/\./g, '_') },
   };
 };

@@ -89,6 +89,62 @@ class TestMobile(unittest.TestCase):
         expect(self.page.locator("#resultSection")).to_be_visible()
         self.assertEqual(self.posts[0].post_data_json["url"], "https://youtu.be/abcdefghijk")
 
+    def test_public_credits_skip_legacy_api(self):
+        self.page.evaluate("""() => {
+          window.calls = [];
+          window.ReactNativeWebView = { postMessage(raw) {
+            const {type, id, target} = JSON.parse(raw);
+            if (type !== 'LOOKUP_SOCIAL') return;
+            calls.push(target);
+            window.dispatchEvent(new CustomEvent('sonicam-social', {
+              detail: {id, song: {title: '🎶 Track', artist: 'Musician'}}
+            }));
+          }};
+        }""")
+        cases = [
+            ("Watch https://youtube.com/shorts/abcdefghijk?si=share", "youtube", "shorts", "abcdefghijk"),
+            ("https://m.youtube.com/watch?v=abcdefghijk&list=123", "youtube", "watch", "abcdefghijk"),
+            ("https://www.instagram.com/user/reel/abc-123/?igsh=share", "instagram", "reel", "abc-123"),
+            ("https://instagram.com/p/abc-123/", "instagram", "p", "abc-123"),
+            ("https://instagram.com/share/reel/token123/", "instagram", "share/reel", "token123"),
+        ]
+        for url, platform, kind, key in cases:
+            self.page.fill("#urlInput", url)
+            self.page.click("#btnDetectUrl")
+            expect(self.page.locator("#songTitle")).to_have_text("🎶 Track")
+            expect(self.page.locator("#matchStatusText")).to_have_text("Suggested song")
+            self.assertEqual(self.page.evaluate("calls.at(-1)"), {"platform": platform, "kind": kind, "id": key})
+        self.assertFalse(self.posts)
+
+    def test_cancel_social_lookup_and_fallback(self):
+        self.page.evaluate("""() => {
+          window.calls = [];
+          window.ReactNativeWebView = {postMessage(raw) { calls.push(JSON.parse(raw)); }};
+          window.reply = (id, song) => window.dispatchEvent(new CustomEvent('sonicam-social', {detail:{id, song}}));
+        }""")
+        self.page.fill("#urlInput", "https://youtu.be/abcdefghijk")
+        self.page.click("#btnDetectUrl")
+        self.page.click("#btnCancelPipeline")
+        self.assertEqual(self.page.evaluate("calls.at(-1).type"), "CANCEL_SOCIAL")
+        self.page.fill("#urlInput", "https://instagram.com/reel/abc123/")
+        self.page.click("#btnDetectUrl")
+        self.page.evaluate("reply(calls[0].id, {title:'Late', artist:'Ignored'})")
+        expect(self.page.locator("#resultSection")).to_be_hidden()
+        self.page.evaluate("reply(calls.at(-1).id, null)")
+        expect(self.page.locator("#matchStatusText")).to_have_text("Audio match")
+        self.assertEqual(len(self.posts), 1)
+        self.assertEqual(self.posts[0].post_data_json["url"], "https://instagram.com/reel/abc123/")
+
+    def test_ignore_unverified_legacy_card(self):
+        self.respond = lambda route: route.fulfill(json={**SONG, "match_source": "content_id",
+                                                        "song": {"title": "A person", "artist": "Actor"}})
+        self.page.fill("#urlInput", "https://youtube.com/shorts/abcdefghijk")
+        self.page.click("#btnDetectUrl")
+        expect(self.page.locator("#notFoundSection")).to_be_visible()
+        expect(self.page.locator("#resultSection")).to_be_hidden()
+        self.page.click("#btnOpenHistory")
+        expect(self.page.locator(".history-item")).to_have_count(0)
+
     def test_failover_history_and_back(self):
         def respond(route):
             if len(self.posts) == 1:

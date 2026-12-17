@@ -7,6 +7,7 @@ import * as Clipboard from 'expo-clipboard';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { AUDIO_READER, BUNDLED_HTML, BACKEND_URL } from './assets/bundled_html';
+import { resolveSocialCredit } from './social-credits';
 
 // A stable HTTPS origin enables getUserMedia and persistent local history.
 const source = { html: BUNDLED_HTML, baseUrl: BACKEND_URL + '/' };
@@ -21,6 +22,7 @@ function shouldNavigate({ url }) {
 
 export default function App() {
   const webView = useRef(null);
+  const lookup = useRef(null);
   const [generation, setGeneration] = useState(0);
   const [failed, setFailed] = useState(false);
 
@@ -41,6 +43,7 @@ export default function App() {
       return true;
     });
     return () => {
+      lookup.current?.controller.abort();
       appState.remove();
       if (back) back.remove();
     };
@@ -57,6 +60,24 @@ export default function App() {
         { text: 'Cancel', style: 'cancel' },
         { text: 'Close', onPress: () => BackHandler.exitApp() },
       ]);
+    } else if (data.type === 'CANCEL_SOCIAL') {
+      if (lookup.current?.id === data.id) lookup.current?.controller.abort();
+    } else if (data.type === 'LOOKUP_SOCIAL' && Number.isSafeInteger(data.id)) {
+      lookup.current?.controller.abort();
+      const job = { controller: new AbortController(), id: data.id };
+      lookup.current = job;
+      const timeout = setTimeout(() => job.controller.abort(), 14500);
+      try {
+        const song = await resolveSocialCredit(data.target, job.controller.signal);
+        if (job !== lookup.current || job.controller.signal.aborted) return;
+        const detail = JSON.stringify({ id: job.id, song });
+        webView.current?.injectJavaScript(
+          'window.dispatchEvent(new CustomEvent("sonicam-social", {detail:' + detail + '})); true;'
+        );
+      } finally {
+        clearTimeout(timeout);
+        if (job === lookup.current) lookup.current = null;
+      }
     } else if (data.type === 'LOAD_AUDIO_READER') {
       webView.current?.injectJavaScript(AUDIO_READER);
     } else if (data.type === 'PASTE') {
@@ -105,6 +126,7 @@ export default function App() {
             androidLayerType={generation ? 'software' : 'none'}
             originWhitelist={['*']}
             onMessage={handleMessage}
+            onLoadStart={() => lookup.current?.controller.abort()}
             onShouldStartLoadWithRequest={shouldNavigate}
             onError={() => setFailed(true)}
             onRenderProcessGone={() => setFailed(true)}
@@ -115,7 +137,7 @@ export default function App() {
             mixedContentMode="never"
             domStorageEnabled
             javaScriptEnabled
-            applicationNameForUserAgent="SonicAM/1.3.0"
+            applicationNameForUserAgent="SonicAM/1.3.1"
           />
         )}
       </SafeAreaView>

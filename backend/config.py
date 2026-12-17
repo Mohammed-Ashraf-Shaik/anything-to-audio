@@ -12,7 +12,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("SonicAM.Config")
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 
 # Base directories
 BASE_DIR = Path(__file__).resolve().parent.parent

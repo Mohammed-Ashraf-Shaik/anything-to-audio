@@ -16,9 +16,9 @@ Identify music from a recording, a file or a public link. You can also search by
 
 ## Using the Android preview
 
-Version 1.3.0 preview installs alongside SonicAM as **SonicAM Preview**. Each has its own history. The interface is bundled with the app. Recognition needs an internet connection and a working server. Tap the status indicator at the top to check the connection again.
+**SonicAM Preview 1.3.1** installs alongside SonicAM and previous previews. Each has its own history. The interface is bundled with the app. Recognition needs an internet connection. Tap the status indicator at the top to check the connection again.
 
-- **Link or search** accepts a public URL, shared text containing a link, or a song and artist. Private, restricted and expired links can fail. Try a clip you have permission to use.
+- **Link or search** accepts a public URL, shared text containing a link, or a song and artist. Share a single video, Short, Reel or post. A whole channel or profile can contain many songs. Private, restricted and expired links can fail. Try a clip you have permission to use.
 - **Upload** accepts audio and video up to 100 MB. Common formats include MP3, WAV, M4A, FLAC, MP4, MOV and WebM. On Android, SonicAM tries to extract up to 45 seconds of audio from compatible videos and large files on your device. For unsupported codecs, sending the original file may require the larger upload server. If it is unavailable, try a clip under 4 MB.
 - **Mic** requests access when you start listening. Play a clear part of the song, then tap again to submit. Switching tabs or leaving the app during recording discards the recording. If Android has blocked access, allow the microphone under the app's permissions. For browser recording, use HTTPS or localhost.
 
@@ -26,7 +26,7 @@ An **Audio match** comes from fingerprinting. A **Suggested song** can come from
 
 ## Data handling
 
-Searches, links, selected media or extracted clips and submitted microphone recordings are sent to the recognition service. The hosted app can retry on the other configured server. Recognition and enrichment use external music services. Recent results are stored locally and can be cleared from History. Only upload content you are comfortable sharing with those services.
+For supported YouTube and Instagram links, Android first checks the public video or embed page on that platform for a music credit. It sends the media ID without tracking parameters and uses no account credentials. If no credit is available, it tries the recognition service. Other links, searches, selected media or extracted clips and submitted microphone recordings are sent to that service. The hosted app can retry on the other configured server. Recognition and enrichment use external music services. Recent results are stored locally and can be cleared from History. Only upload content you are comfortable sharing with those services.
 
 ## Run the server
 

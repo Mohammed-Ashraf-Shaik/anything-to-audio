@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Dict, Any, Optional, Tuple, List
 
 import yt_dlp
+from backend.social_credits import credit_result, resolve_credit, social_target, youtube_credit
 from backend.config import (
     ALLOWED_EXTENSIONS,
     FFMPEG_PATH,
@@ -30,7 +31,7 @@ logger = logging.getLogger("SonicAM.MediaProcessor")
 
 # Declarative platform matching table (domain patterns -> platform hint)
 PLATFORM_HINTS: Tuple[Tuple[Tuple[str, ...], str], ...] = (
-    (("youtube.com", "youtu.be"), "youtube"),
+    (("youtube.com", "youtu.be", "youtube-nocookie.com"), "youtube"),
     (("instagram.com", "instagr.am"), "instagram"),
     (("tiktok.com",), "tiktok"),
     (("twitter.com", "x.com", "t.co"), "twitter"),
@@ -660,26 +661,24 @@ class MediaProcessor:
     async def resolve_youtube_fallback(cls, clean_url: str) -> Optional[Dict[str, Any]]:
         """
         Resilient multi-signal fallback for YouTube videos & Shorts when extraction faces blocks:
-        1. Inspects YouTube HTML for verified Content ID music tags AND full video description.
+        1. Checks the current video for an explicit music credit and description.
         2. Queries YouTube oEmbed + NoEmbed for canonical title/author/thumbnail.
-        3. Builds prioritized candidates from Content ID, description, concise title segments,
+        3. Builds prioritized candidates from the description, concise title segments,
            URL slugs, and thumbnail OCR, verifying against iTunes & Deezer catalogs.
         """
+        target = social_target(clean_url)
+        if not target or target.platform != "youtube":
+            return None
         loop = asyncio.get_running_loop()
 
         def _fetch_page_and_oembed():
             music_info = None
             raw_title = ""
             author = ""
-            thumbnail = ""
             description = ""
 
-            canonical_url = clean_url
-            vid_m = re.search(r'(?:v=|/shorts/|youtu\.be/|/v/|embed/|live/)([a-zA-Z0-9_-]{11})', clean_url)
-            vid_id = vid_m.group(1) if vid_m else None
-            if vid_id:
-                canonical_url = f"https://www.youtube.com/watch?v={vid_id}"
-                thumbnail = f"https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg"
+            canonical_url = "https://www.youtube.com/watch?v=" + target.id
+            thumbnail = f"https://i.ytimg.com/vi/{target.id}/hqdefault.jpg"
 
             try:
                 req = urllib.request.Request(canonical_url, headers=BROWSER_HEADERS)
@@ -698,39 +697,9 @@ class MediaProcessor:
                         if m_meta_d:
                             description = html.unescape(m_meta_d.group(1)).strip()
 
-                    m_attr = re.search(
-                        r'"imageStyle":"VIDEO_ATTRIBUTE_IMAGE_STYLE_SQUARE","title":"((?:\\.|[^"\\])*)","subtitle":"((?:\\.|[^"\\])*)"(?:,"secondarySubtitle":\{"content":"((?:\\.|[^"\\])*)"\})?',
-                        page_html,
-                    )
-                    if m_attr:
-                        music_info = {
-                            "title": _unescape_json_fragment(m_attr.group(1)).strip(),
-                            "artist": _unescape_json_fragment(m_attr.group(2)).strip(),
-                            "album": _unescape_json_fragment(m_attr.group(3)).strip() if m_attr.group(3) else None,
-                        }
-
-                    if not music_info:
-                        m_runs = re.search(r'"dialogMessages":\[\{"runs":(\[.*?\])\}\]', page_html)
-                        if m_runs:
-                            try:
-                                runs = json.loads(m_runs.group(1))
-                                song = artist = album = current_key = None
-                                for r in runs:
-                                    txt = r.get("text", "").strip().rstrip(":")
-                                    if txt in ("Song", "Artist", "Album", "Licensed to YouTube by", "Writers"):
-                                        current_key = txt
-                                    elif current_key and txt and txt != ":":
-                                        if current_key == "Song" and not song:
-                                            song = txt
-                                        elif current_key == "Artist" and not artist:
-                                            artist = txt
-                                        elif current_key == "Album" and not album:
-                                            album = txt
-                                        current_key = None
-                                if song:
-                                    music_info = {"title": song, "artist": artist, "album": album}
-                            except Exception:
-                                pass
+                    music_info = youtube_credit(page_html, target.id)
+                    if music_info:
+                        return music_info, raw_title, author, thumbnail, description
             except Exception as e:
                 logger.debug(f"YouTube HTML inspection note: {e}")
 
@@ -758,18 +727,9 @@ class MediaProcessor:
             return None
 
         if music_info:
-            clean_title = music_info["title"]
-            if music_info.get("artist"):
-                author = music_info["artist"]
-        else:
-            clean_title = _clean_video_title(raw_title, keep_separators=False)
-
+            return credit_result(target, music_info)
+        clean_title = _clean_video_title(raw_title, keep_separators=False)
         candidates: List[str] = []
-        if music_info:
-            if music_info.get("artist"):
-                candidates.append(f"{music_info['title']} {music_info['artist']}")
-            candidates.append(music_info["title"])
-
         # Priority: explicit song lines in description + concise pipe/dash segments from title
         desc_candidates = cls.extract_description_candidates(description)
         title_segments = _split_ranked_title_segments(raw_title) if raw_title else []
@@ -798,23 +758,13 @@ class MediaProcessor:
         if catalog_hit:
             track_name = catalog_hit["title"]
             artist_name = catalog_hit["artist"]
-            album_name = catalog_hit["album"] or (music_info.get("album") if music_info else "Single Release")
+            album_name = catalog_hit["album"] or "Single Release"
             genre_name = catalog_hit["genre"]
             release_date = catalog_hit["release_year"]
             preview_url = catalog_hit["preview_url"]
             cover_art = catalog_hit["cover_art"] or thumbnail
             apple_music = catalog_hit["apple_music"]
-            match_source = "content_id" if music_info else "catalog_lookup"
-        elif music_info:
-            track_name = music_info["title"]
-            artist_name = music_info.get("artist") or (author or "Music Artist")
-            album_name = music_info.get("album") or "Single Release"
-            genre_name = "Music"
-            release_date = None
-            preview_url = None
-            cover_art = thumbnail
-            apple_music = None
-            match_source = "content_id"
+            match_source = "catalog_lookup"
         else:
             # Never fabricate fake song names from unverified tutorial/clickbait video titles
             return None
@@ -1644,6 +1594,12 @@ class MediaProcessor:
         clean_url, is_direct, platform_hint = cls.normalize_video_url(url)
         await cls.validate_public_url_async(clean_url)
         logger.info(f"Normalized URL: {clean_url} (direct: {is_direct}, platform: {platform_hint})")
+
+        # Preserve the original route for Shorts and Instagram shared links.
+        if platform_hint in ("youtube", "instagram") and not is_direct:
+            target = social_target(url)
+            if target and (result := await resolve_credit(target, BROWSER_HEADERS)):
+                return None, result
 
         # Tier 0: Direct Media URL (MP4, WEBM, MOV, MP3, HLS .m3u8, etc.)
         if is_direct:

@@ -163,5 +163,58 @@ const SonicAPI = (() => {
     try { return { url: new URL(link) }; } catch (_) { return { query: text }; }
   }
 
-  return { refresh, recognize, requestJSON, checkCancelled, parseInput, cloud: hosts.length > 1 };
+  // Give native code only the media ID and route. Never forward a complete
+  // user-supplied URL (or its tracking parameters) as a native fetch target.
+  function socialTarget(url) {
+    if (!url || url.username || url.password || url.port || !/^https?:$/.test(url.protocol)) return null;
+    const host = url.hostname.replace(/^www\./, '');
+    const path = url.pathname.replace(/\/$/, '');
+    if (['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com', 'youtu.be'].includes(host)) {
+      let [, kind, id] = path.match(/^\/(shorts|embed|live|v)\/([\w-]+)$/i) || [];
+      if (host === 'youtu.be') id = path.slice(1);
+      else if (path === '/watch') id = url.searchParams.get('v');
+      if (/^[\w-]{11}$/.test(id || '')) return { platform: 'youtube', kind: (kind || 'watch').toLowerCase(), id };
+      if (/^\/(?:@|channel\/|c\/|user\/|playlist$)/i.test(path)) return { collection: true };
+    }
+    if (['instagram.com', 'm.instagram.com', 'instagr.am'].includes(host)) {
+      const post = path.match(/^\/(share(?:\/(?:reel|p))?|(?:[\w.]+\/)?(?:reels?|tv|p))\/([\w-]{5,32})$/i);
+      if (post) {
+        const route = post[1].toLowerCase();
+        const kind = route.startsWith('share') ? route : route.split('/').pop().replace('reels', 'reel');
+        return { platform: 'instagram', kind, id: post[2] };
+      }
+      if (/^\/[\w.]+(?:\/reels)?$/.test(path)) return { collection: true };
+    }
+    return null;
+  }
+
+  let lookupId = 0;
+  function nativeCredit(target, signal) {
+    checkCancelled(signal);
+    const bridge = window.ReactNativeWebView;
+    if (!target || !bridge || !navigator.onLine) return Promise.resolve(null);
+    const id = ++lookupId;
+    return new Promise(resolve => {
+      function finish(song) {
+        clearTimeout(timer);
+        window.removeEventListener('sonicam-social', receive);
+        signal.removeEventListener('abort', cancel);
+        resolve(song);
+      }
+      function receive({ detail }) {
+        if (detail && detail.id === id) finish(detail.song);
+      }
+      function cancel() {
+        finish(null);
+        try { bridge.postMessage(JSON.stringify({ type: 'CANCEL_SOCIAL', id })); } catch (_) {}
+      }
+      const timer = setTimeout(cancel, 15000);
+      signal.addEventListener('abort', cancel, { once: true });
+      window.addEventListener('sonicam-social', receive);
+      try { bridge.postMessage(JSON.stringify({ type: 'LOOKUP_SOCIAL', id, target })); }
+      catch (_) { finish(null); }
+    });
+  }
+
+  return { refresh, recognize, requestJSON, checkCancelled, parseInput, socialTarget, nativeCredit, cloud: hosts.length > 1 };
 })();

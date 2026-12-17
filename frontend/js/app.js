@@ -444,19 +444,35 @@ document.addEventListener('DOMContentLoaded', () => {
     urlInput.blur();
     runDetection(url ? 'Opening media link…' : 'Searching for your song…', async signal => {
       setProgress(url ? 'Checking the link for music…' : 'Matching song titles and artists…');
+      const target = SonicAPI.socialTarget(url);
+      if (target && target.collection) {
+        throw new Error('Share one video, Short or Reel from this page to identify its music.');
+      }
+      const song = await SonicAPI.nativeCredit(target, signal);
+      SonicAPI.checkCancelled(signal);
+      if (song && song.title && song.artist) {
+        return { success: true, matched: true, match_source: 'content_id', song };
+      }
       try {
-        return await SonicAPI.recognize('/api/recognize/url', {
+        const result = await SonicAPI.recognize('/api/recognize/url', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ url: value }),
         }, signal);
+        // Older servers called any square YouTube card a music credit,
+        // including the people in a video. Never put those in song history.
+        if (target && target.platform === 'youtube' && result.match_source === 'content_id' &&
+            (!result.source_info || result.source_info.credit_media_id !== target.id)) {
+          return { matched: false, message: 'No verified music credit. Try a clip or recording with the song playing.' };
+        }
+        return result;
       } catch (error) {
         SonicAPI.checkCancelled(signal);
         if (!navigator.onLine || (!error.retry && error.status !== 422)) throw error;
         setProgress('Checking catalog information…');
         if (!url) return lookupCatalog(value, signal);
-        if (/(^|\.)(youtube\.com|youtu\.be)$/i.test(url.hostname)) {
-          const result = await lookupYouTube(url, signal);
+        if (target && target.platform === 'youtube' && target.kind !== 'shorts') {
+          const result = await lookupYouTube(target.id, signal);
           if (result) return result;
         }
         throw error;
@@ -961,14 +977,12 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // Some links only expose a title. A catalog suggestion is never an audio match.
-  async function lookupYouTube(url, signal) {
-    const id = url.searchParams.get('v') || url.pathname.split('/').filter(Boolean).pop();
-    if (!/^[a-zA-Z0-9_-]{11}$/.test(id || '')) return null;
+  async function lookupYouTube(id, signal) {
     const canonical = encodeURIComponent('https://www.youtube.com/watch?v=' + id);
     for (const endpoint of ['https://www.youtube.com/oembed?format=json&url=', 'https://noembed.com/embed?url=']) {
       try {
         const info = await SonicAPI.requestJSON(endpoint + canonical, {}, signal, 5000);
-        if (!info.title) continue;
+        if (!info.title || /#shorts\b/i.test(info.title)) continue;
         const title = info.title.replace(/#\S+|\[.*?\]|\(.*?\)/g, '')
           .replace(/\b(official|music video|lyrics?|video|audio|shorts|4k|hd)\b/gi, '').trim();
         if (title.length < 2) return null;
