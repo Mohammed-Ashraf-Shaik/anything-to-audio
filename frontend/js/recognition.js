@@ -220,5 +220,11 @@ const SonicAPI = (() => {
     });
   }
 
-  return { refresh, recognize, requestJSON, checkCancelled, parseInput, socialTarget, nativeCredit, cloud: hosts.length > 1 };
+  async function previews(song, signal) {
+    const params = new URLSearchParams({ title: song.title, artist: song.artist });
+    const data = await requestJSON(active + '/api/preview?' + params, {}, signal, 11500);
+    return Array.isArray(data.streams) ? data.streams : [];
+  }
+
+  return { previews, refresh, recognize, requestJSON, checkCancelled, parseInput, socialTarget, nativeCredit, cloud: hosts.length > 1 };
 })();

@@ -1,7 +1,7 @@
 // Native requests are limited to public platform pages. No remote HTML or
 // scripts are executed in the WebView. Return only a credit or bounded hints from the requested post.
 const MAX_PAGE = 4 * 1024 * 1024;
-const EMBED_HEADERS = { 'User-Agent': 'SonicAM/1.3.1', Accept: 'text/html' };
+const EMBED_HEADERS = { 'User-Agent': 'SonicAM/1.3.2', Accept: 'text/html' };
 const WATCH_HEADERS = {
   'Accept-Language': 'en-US,en;q=0.9',
   'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',

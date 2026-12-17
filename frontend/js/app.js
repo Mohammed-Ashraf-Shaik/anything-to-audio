@@ -445,7 +445,9 @@ document.addEventListener('DOMContentLoaded', () => {
           body.append('file', clip, clip.name);
           setProgress('Identifying the audio in this post…');
           const result = await SonicAPI.recognize('/api/recognize/file', { method: 'POST', body }, signal, clip.size);
-          if (result.matched && result.match_source === 'acoustic_fingerprint') return result;
+          if (result.matched && result.match_source === 'acoustic_fingerprint') {
+            return { ...result, localAudio: clip, audioLabel: 'Reel audio' };
+          }
           if (!result.matched) unmatched = result;
         } catch (_) {
           SonicAPI.checkCancelled(signal);
@@ -497,7 +499,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const result = await SonicAPI.recognize('/api/recognize/url', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ url: value }),
+          body: JSON.stringify({ url: value, ...(target?.platform === 'instagram' ? { include_clip: true } : {}) }),
         }, signal);
         // Older servers called any square YouTube card a music credit,
         // including the people in a video. Never put those in song history.
@@ -692,7 +694,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const name = ext && !/\.\w{2,5}$/.test(upload.name) ? 'media.' + ext : upload.name;
       body.append('file', upload, name);
       setProgress('Identifying music in ' + formatBytes(upload.size) + '…');
-      return SonicAPI.recognize('/api/recognize/file', { method: 'POST', body }, signal, upload.size);
+      const result = await SonicAPI.recognize('/api/recognize/file', { method: 'POST', body }, signal, upload.size);
+      return { ...result, localAudio: upload, audioLabel: 'File audio' };
     });
   });
 
@@ -743,7 +746,7 @@ document.addEventListener('DOMContentLoaded', () => {
       micStatusText.textContent = 'Recording needs HTTPS and a current WebView or browser. Try uploading a recording.';
       return;
     }
-    audioPreviewElement.pause();
+    pausePreview();
     const session = { chunks: [] };
     recording = session;
     micStatusText.textContent = 'Waiting for microphone access…';
@@ -781,7 +784,8 @@ document.addEventListener('DOMContentLoaded', () => {
           const ext = (blob.type.match(/mp4|ogg|wav|aac/i) || ['webm'])[0];
           body.append('audio_blob', blob, 'ambient_mic.' + ext);
           setProgress('Listening for a match…');
-          return SonicAPI.recognize('/api/recognize/mic', { method: 'POST', body }, signal, blob.size);
+          return SonicAPI.recognize('/api/recognize/mic', { method: 'POST', body }, signal, blob.size)
+            .then(result => ({ ...result, localAudio: blob, audioLabel: 'Your recording' }));
         });
       };
       recorder.start(500);
@@ -809,7 +813,7 @@ document.addEventListener('DOMContentLoaded', () => {
   btnRecordMic.addEventListener('click', () => recording ? finishRecording() : startMicRecording());
 
   function onBackground() {
-    audioPreviewElement.pause();
+    pausePreview();
     // Android may pause the WebView while showing the OS permission dialog.
     // No audio is captured yet. A late grant is also checked against
     // document.hidden before starting the recorder.
@@ -818,7 +822,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.addEventListener('visibilitychange', () => { if (document.hidden) onBackground(); });
   window.addEventListener('pagehide', () => {
-    audioPreviewElement.pause();
+    pausePreview();
     discardRecording();
   });
   window.addEventListener('sonicam-background', onBackground);
@@ -851,9 +855,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Recognition progress
   // ==========================================
   function startPipeline(initialMsg) {
-    audioPreviewElement.pause();
-    coverArtContainer.classList.remove('playing');
-    resetPlayerUI();
+    clearPreview();
 
     pipelineSection.classList.remove('hidden');
     resultSection.classList.add('hidden');
@@ -918,10 +920,6 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('matchStatusText').textContent =
       matchSource === 'acoustic_fingerprint' ? 'Audio match' : 'Suggested song';
 
-    // Stop any prior preview playback cleanly
-    audioPreviewElement.pause();
-    coverArtContainer.classList.remove('playing');
-
     const fallbackArt = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231a120c'/><text x='50%' y='50%' font-size='64' text-anchor='middle' dominant-baseline='middle' fill='%23e5a950'>🎵</text></svg>";
     albumCoverImg.src = song.cover_art || fallbackArt;
     albumCoverImg.onerror = () => { albumCoverImg.onerror = null; albumCoverImg.src = fallbackArt; };
@@ -966,21 +964,7 @@ document.addEventListener('DOMContentLoaded', () => {
       matchOffsetTag.textContent = '';
     }
 
-    // Setup Preview Audio Player (never auto-animates visualizer until Play starts)
-    if (song.preview_url && /^https:\/\//i.test(song.preview_url)) {
-      previewPlayerBox.classList.remove('hidden');
-      audioPreviewElement.loop = false;
-      if (btnLoopAudio) btnLoopAudio.classList.remove('active');
-      audioPreviewElement.src = song.preview_url;
-      audioPreviewElement.load();
-      resetPlayerUI();
-      visualizer.connectAudioElement(audioPreviewElement);
-    } else {
-      previewPlayerBox.classList.add('hidden');
-      audioPreviewElement.removeAttribute('src');
-      audioPreviewElement.load();
-      resetPlayerUI();
-    }
+    setupPreview(song, data);
 
     const links = song.links || {};
     const qEnc = encodeURIComponent(`${song.title} ${song.artist}`);
@@ -1065,9 +1049,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function renderNotFound(data) {
-    audioPreviewElement.pause();
-    coverArtContainer.classList.remove('playing');
-    resetPlayerUI();
+    clearPreview();
 
     document.querySelector('.notfound-title').textContent = data.failure ? 'Couldn’t finish' : 'No match found';
     notFoundSection.classList.remove('hidden');
@@ -1108,63 +1090,163 @@ document.addEventListener('DOMContentLoaded', () => {
   // ==========================================
   // Audio Preview Player Controls
   // ==========================================
-  btnPlayPreview.addEventListener('click', () => {
-    if (!audioPreviewElement.getAttribute('src') || recording || activeJob) return;
-    if (audioPreviewElement.paused) {
-      audioPreviewElement.volume = 1.0;
-      audioPreviewElement.play().catch(err => {
-        console.warn('Audio play error:', err);
-        showToast('Audio preview could not be played in this browser');
-      });
-    } else {
-      audioPreviewElement.pause();
+  // A playback session belongs to exactly one result, including when the
+  // user opens History while a catalog request is still pending.
+  const previewLabel = document.getElementById('previewLabel');
+  let player = null;
+
+  function showPlayState(playing) {
+    playIcon.classList.toggle('hidden', playing);
+    pauseIcon.classList.toggle('hidden', !playing);
+    btnPlayPreview.title = playing ? 'Pause audio' : 'Play audio';
+    btnPlayPreview.setAttribute('aria-label', btnPlayPreview.title);
+    coverArtContainer.classList.toggle('playing', playing && !audioPreviewElement.paused);
+  }
+
+  function pausePreview() {
+    if (player) player.requested = false;
+    audioPreviewElement.pause();
+    showPlayState(false);
+  }
+
+  function clearPreview() {
+    pausePreview();
+    if (player) {
+      player.controller.abort();
+      if (player.blobUrl) URL.revokeObjectURL(player.blobUrl);
     }
+    player = null;
+    audioPreviewElement.removeAttribute('src');
+    audioPreviewElement.load();
+    resetPlayerUI();
+  }
+
+  function setupPreview(song, data) {
+    clearPreview();
+    audioPreviewElement.loop = false;
+    btnLoopAudio?.classList.remove('active');
+    previewPlayerBox.classList.remove('hidden');
+    const session = player = {
+      song, controller: new AbortController(), queue: [], tried: new Set(),
+      requested: false, loading: false, searched: false,
+    };
+    if (typeof song.preview_url === 'string' && /^https:\/\//i.test(song.preview_url)) {
+      session.queue.push({ url: song.preview_url, label: 'Song preview' });
+    }
+    if (data.match_source === 'acoustic_fingerprint') {
+      // Only local objects or a size-bounded MP3 can become source audio.
+      // Never put recordings, signed video URLs or blob URLs in History.
+      if (data.localAudio instanceof Blob) {
+        session.blobUrl = URL.createObjectURL(data.localAudio);
+        session.queue.push({ url: session.blobUrl, label: data.audioLabel });
+      } else if (typeof data.source_clip === 'string' && data.source_clip.length <= 540000 &&
+                 /^[A-Za-z0-9+/]+={0,2}$/.test(data.source_clip)) {
+        session.queue.push({ url: 'data:audio/mpeg;base64,' + data.source_clip, label: 'Reel audio' });
+      }
+    }
+    nextPreview(session);
+  }
+
+  async function nextPreview(session) {
+    if (player !== session || session.loading) return;
+    if (!session.queue.length && !session.searched) {
+      session.loading = session.searched = true;
+      previewLabel.textContent = 'Finding preview…';
+      try {
+        const streams = await SonicAPI.previews(session.song, session.controller.signal);
+        for (const url of streams) {
+          if (typeof url === 'string' && /^https:\/\//i.test(url) && !session.tried.has(url)) {
+            session.queue.push({ url, label: 'Song preview' });
+          }
+        }
+      } catch (_) { /* Links to music services remain available. */ }
+      if (player !== session) return;
+      session.loading = false;
+    }
+    const source = session.queue.shift();
+    if (!source) {
+      if (session.requested) showToast('No playable preview. Try a music service below.');
+      pausePreview();
+      previewLabel.textContent = 'Retry preview';
+      audioPreviewElement.removeAttribute('src');
+      audioPreviewElement.load();
+      return;
+    }
+    session.tried.add(source.url);
+    previewLabel.textContent = source.label;
+    resetPlayerUI();
+    audioPreviewElement.preload = source.label === 'Song preview' ? 'none' : 'metadata';
+    audioPreviewElement.src = source.url;
+    audioPreviewElement.load();
+    if (session.requested) playPreview(session);
+  }
+
+  function playPreview(session) {
+    if (recording || activeJob || document.hidden || player !== session) return pausePreview();
+    const url = audioPreviewElement.src;
+    showPlayState(true);
+    audioPreviewElement.play().catch(err => {
+      if (player !== session || !session.requested || audioPreviewElement.src !== url ||
+          audioPreviewElement.error || err.name === 'AbortError') return;
+      pausePreview();
+      showToast('Tap Play again to start audio.');
+    });
+  }
+
+  btnPlayPreview.addEventListener('click', () => {
+    if (!player || recording || activeJob) return;
+    if (player.requested || !audioPreviewElement.paused) return pausePreview();
+    player.requested = true;
+    showPlayState(true);
+    if (player.loading) return;
+    if (audioPreviewElement.getAttribute('src') && !audioPreviewElement.error) return playPreview(player);
+    player.searched = false;
+    player.tried.clear();
+    nextPreview(player);
   });
 
   audioPreviewElement.addEventListener('play', () => {
-    playIcon.classList.add('hidden');
-    pauseIcon.classList.remove('hidden');
-    coverArtContainer.classList.add('playing');
+    if (!player || document.hidden || recording || activeJob) return pausePreview();
+    player.requested = true;
+    showPlayState(true);
     visualizer.setMode('playback-sim');
   });
 
   audioPreviewElement.addEventListener('pause', () => {
-    playIcon.classList.remove('hidden');
-    pauseIcon.classList.add('hidden');
-    coverArtContainer.classList.remove('playing');
-    if (visualizer.mode === 'playback-sim' || visualizer.mode === 'playback') {
-      visualizer.setMode('idle');
-    }
+    if (!audioPreviewElement.paused) return;
+    if (player && !audioPreviewElement.error && !player.loading) player.requested = false;
+    showPlayState(false);
+    if (visualizer.mode === 'playback-sim' || visualizer.mode === 'playback') visualizer.setMode('idle');
   });
 
-  audioPreviewElement.addEventListener('timeupdate', () => {
+  function updateTimeline() {
     const cur = audioPreviewElement.currentTime || 0;
-    const dur = audioPreviewElement.duration || 30;
-    const pct = Math.min(100, Math.max(0, (cur / dur) * 100));
-    progressBarFill.style.width = `${pct}%`;
-    playerCurrentTime.textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
-  });
+    const dur = audioPreviewElement.duration;
+    if (!Number.isFinite(dur) || !dur) return;
+    progressBarFill.style.width = Math.min(100, Math.max(0, cur / dur * 100)) + '%';
+    playerCurrentTime.textContent = formatTime(cur) + ' / ' + formatTime(dur);
+  }
 
+  audioPreviewElement.addEventListener('timeupdate', updateTimeline);
+  audioPreviewElement.addEventListener('durationchange', updateTimeline);
   audioPreviewElement.addEventListener('ended', () => {
+    if (!audioPreviewElement.ended) return;
+    pausePreview();
     resetPlayerUI();
-    coverArtContainer.classList.remove('playing');
     visualizer.setMode('idle');
   });
 
   audioPreviewElement.addEventListener('error', () => {
-    if (!audioPreviewElement.getAttribute('src')) return;
-    resetPlayerUI();
-    coverArtContainer.classList.remove('playing');
-    previewPlayerBox.classList.add('hidden');
+    if (!player || !audioPreviewElement.error || !audioPreviewElement.getAttribute('src')) return;
     if (!activeJob && !recording) visualizer.setMode('idle');
-    showToast('Preview unavailable. Open a music service below to listen.');
+    nextPreview(player);
   });
 
   progressBarContainer.addEventListener('click', (e) => {
     const rect = progressBarContainer.getBoundingClientRect();
     if (!rect.width) return;
     const pct = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    if (audioPreviewElement.duration && !Number.isNaN(audioPreviewElement.duration)) {
+    if (audioPreviewElement.duration && Number.isFinite(audioPreviewElement.duration)) {
       audioPreviewElement.currentTime = pct * audioPreviewElement.duration;
     }
   });
@@ -1178,7 +1260,7 @@ document.addEventListener('DOMContentLoaded', () => {
     btnLoopAudio.addEventListener('click', () => {
       audioPreviewElement.loop = !audioPreviewElement.loop;
       btnLoopAudio.classList.toggle('active', audioPreviewElement.loop);
-      showToast(audioPreviewElement.loop ? '🔁 30s Loop: ON' : '➡️ 30s Loop: OFF');
+      showToast(audioPreviewElement.loop ? '🔁 Loop on' : '➡️ Loop off');
     });
   }
 
@@ -1186,7 +1268,7 @@ document.addEventListener('DOMContentLoaded', () => {
     playIcon.classList.remove('hidden');
     pauseIcon.classList.add('hidden');
     progressBarFill.style.width = '0%';
-    playerCurrentTime.textContent = '0:00 / 0:30';
+    playerCurrentTime.textContent = '0:00 / ' + (audioPreviewElement.ended && Number.isFinite(audioPreviewElement.duration) ? formatTime(audioPreviewElement.duration) : '--:--');
   }
 
   // ==========================================
@@ -1223,9 +1305,7 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('offline', SonicAPI.refresh);
 
   btnIdentifyAnother.addEventListener('click', () => {
-    audioPreviewElement.pause();
-    coverArtContainer.classList.remove('playing');
-    resetPlayerUI();
+    clearPreview();
     visualizer.setMode('idle');
     resultSection.classList.add('hidden');
     window.scrollTo({ top: 0, behavior: 'smooth' });

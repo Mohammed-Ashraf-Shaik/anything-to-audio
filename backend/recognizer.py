@@ -11,6 +11,7 @@ from typing import Dict, Any, Optional, List
 # Import config first so FFmpeg is on PATH before pydub / shazamio initialize
 from backend.config import SHAZAM_TIMEOUT_SECONDS
 from backend.media_processor import MediaProcessor, _clean_video_title, _split_ranked_title_segments, catalog_tokens
+from backend.previews import same_recording
 from shazamio import Shazam
 
 logger = logging.getLogger("SonicAM.Recognizer")
@@ -66,10 +67,18 @@ class SongRecognizer:
 
     async def _recognize_single_window(self, audio_path: Path) -> Dict[str, Any]:
         """Run bounded-timeout Shazam recognition on a single audio file."""
-        result = await asyncio.wait_for(
-            self.shazam.recognize(str(audio_path), proxy=self.proxy),
-            timeout=SHAZAM_TIMEOUT_SECONDS,
-        )
+        # Split the existing time budget between two attempts so a stuck
+        # connection does not discard an otherwise usable fingerprint.
+        for attempt in range(2):
+            try:
+                result = await asyncio.wait_for(
+                    self.shazam.recognize(str(audio_path), proxy=self.proxy),
+                    timeout=SHAZAM_TIMEOUT_SECONDS / 2,
+                )
+                break
+            except (TimeoutError, ConnectionError):
+                if attempt:
+                    raise
         if not isinstance(result, dict):
             raise RuntimeError("No recognition response")
         return result
@@ -227,7 +236,8 @@ class SongRecognizer:
                     MediaProcessor.search_catalog_by_candidates([f"{title} {artist}".strip()]), timeout=4
                 )
                 if cat_hit and self._is_matching_catalog_enrichment(title, artist, cat_hit):
-                    preview_url = preview_url or cat_hit.get("preview_url")
+                    if same_recording(title, artist, cat_hit.get("title"), cat_hit.get("artist")):
+                        preview_url = preview_url or cat_hit.get("preview_url")
                     if album == "Unknown Album" and cat_hit.get("album"):
                         album = cat_hit["album"]
                     release_year = release_year or cat_hit.get("release_year")

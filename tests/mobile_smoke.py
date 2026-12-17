@@ -69,6 +69,63 @@ class TestMobile(unittest.TestCase):
         headers = "Content-Type: " + request.headers["content-type"] + "\r\n\r\n"
         return BytesParser().parsebytes(headers.encode() + request.post_data_buffer).get_payload(0)
 
+    def test_reel_excerpt_play_pause_resume_and_cleanup(self):
+        import base64
+        audio = subprocess.check_output([
+            "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440",
+            "-t", "4", "-f", "mp3", "pipe:1",
+        ])
+        clip = base64.b64encode(audio).decode()
+        self.respond = lambda route: route.fulfill(json={**SONG, "source_clip": clip})
+        self.page.fill("#urlInput", "https://www.instagram.com/reel/AbcdEfgh123/?bqrl=test")
+        self.page.click("#btnDetectUrl")
+        expect(self.page.locator("#previewLabel")).to_have_text("Reel audio")
+        self.assertTrue(self.posts[0].post_data_json["include_clip"])
+        self.assertNotIn(clip, self.page.evaluate("localStorage.sonic_history"))
+        self.assertTrue(self.page.evaluate("audioPreviewElement.paused"))
+        self.page.click("#btnPlayPreview")
+        self.page.wait_for_function("audioPreviewElement.currentTime > 0.15")
+        expect(self.page.locator("#btnPlayPreview")).to_have_accessible_name("Pause audio")
+        self.page.click("#btnPlayPreview")
+        self.assertTrue(self.page.evaluate("audioPreviewElement.paused"))
+        position = self.page.evaluate("audioPreviewElement.currentTime")
+        self.page.click("#btnPlayPreview")
+        self.page.wait_for_function("p => audioPreviewElement.currentTime > p+0.1", arg=position)
+        self.page.evaluate("window.dispatchEvent(new Event('sonicam-background'))")
+        self.assertTrue(self.page.evaluate("audioPreviewElement.paused"))
+        self.page.click("#btnIdentifyAnother")
+        self.assertIsNone(self.page.locator("#audioPreviewElement").get_attribute("src"))
+
+    def test_expired_preview_replaced_after_tap(self):
+        stream = ORIGIN + "preview-test.wav"
+        audio = subprocess.check_output([
+            "ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=660",
+            "-t", "4", "-f", "wav", "pipe:1",
+        ])
+        self.page.route(stream, lambda route: route.fulfill(body=audio, content_type="audio/wav"))
+        self.page.route("**/api/preview?*", lambda route: route.fulfill(json={"streams": [stream]}))
+        self.respond = lambda route: route.fulfill(json={
+            **SONG, "song": {**SONG["song"], "preview_url": ORIGIN + "expired.mp3"}})
+        self.page.fill("#urlInput", "Song Artist")
+        self.page.click("#btnDetectUrl")
+        self.page.click("#btnPlayPreview")
+        self.page.wait_for_function("audioPreviewElement.currentTime > 0.1")
+        self.assertEqual(self.page.evaluate("audioPreviewElement.src"), stream)
+
+    def test_credit_lookup_cancel_pending_play(self):
+        requests = []
+        self.page.route("**/api/preview?*", lambda r: requests.append(r))
+        self.respond = lambda r: r.fulfill(json={**SONG, "match_source": "content_id"})
+        self.page.fill("#urlInput", "https://instagram.com/p/abcd1234/")
+        self.page.click("#btnDetectUrl")
+        expect(self.page.locator("#previewLabel")).to_have_text("Finding preview…")
+        self.page.click("#btnPlayPreview")
+        self.page.click("#btnPlayPreview")
+        requests[0].fulfill(json={"streams": [ORIGIN + "verified.mp3"]})
+        expect(self.page.locator("#audioPreviewElement")).to_have_attribute("src", ORIGIN + "verified.mp3")
+        self.assertTrue(self.page.evaluate("audioPreviewElement.paused"))
+        expect(self.page.locator("#btnPlayPreview")).to_have_accessible_name("Play audio")
+
     def test_layout_and_link_detection(self):
         for width in [320, 390, 600, 800]:
             self.page.set_viewport_size({"width": width, "height": 780})
@@ -153,6 +210,9 @@ class TestMobile(unittest.TestCase):
                 ["ffprobe", "-loglevel", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", "-"],
                 input=part.get_payload(decode=True))
             self.assertEqual(types.strip(), b"audio")
+            expect(self.page.locator("#previewLabel")).to_have_text("Reel audio")
+            self.assertTrue(self.page.evaluate("audioPreviewElement.src.startsWith('blob:')"))
+            self.assertNotIn("blob:", self.page.evaluate("localStorage.sonic_history"))
 
     def test_instagram_caption_needs_catalog_confirmation(self):
         self.page.evaluate("""() => {

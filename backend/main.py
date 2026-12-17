@@ -4,7 +4,7 @@ import time
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -21,6 +21,7 @@ from backend.config import (
 )
 from backend.media_processor import CatalogUnavailable, MediaProcessor
 from backend.recognizer import SongRecognizer
+from backend.previews import find_previews, source_excerpt
 
 logger = logging.getLogger("SonicAM.Server")
 START_TIME = time.time()
@@ -54,6 +55,13 @@ recognizer = SongRecognizer()
 
 class UrlRecognizeRequest(BaseModel):
     url: str
+    include_clip: bool = False
+
+
+@app.get("/api/preview")
+async def preview(title: str = Query(min_length=1, max_length=300),
+                  artist: str = Query(min_length=1, max_length=500)):
+    return {"streams": await find_previews(title.strip(), artist.strip())}
 
 
 # Android content providers sometimes supply a display name without a suffix.
@@ -147,6 +155,11 @@ async def recognize_url(payload: UrlRecognizeRequest):
         result = await recognizer.recognize_audio_file(
             wav_path, source_info=source_info, allow_metadata_fallback=True
         )
+        if (payload.include_clip and wav_path and (source_info or {}).get("platform") == "instagram"
+                and result.get("matched") and result.get("match_source") == "acoustic_fingerprint"):
+            # Keep this ephemeral fallback out of song metadata and History.
+            if sample := await source_excerpt(wav_path):
+                result["source_clip"] = sample
         # Extraction already tried the metadata path if the stream failed.
         # Only look again after a real clip produced no match.
         if wav_path and not result.get("matched"):

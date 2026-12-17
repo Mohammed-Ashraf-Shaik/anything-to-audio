@@ -137,7 +137,7 @@ export default function App() {
             mixedContentMode="never"
             domStorageEnabled
             javaScriptEnabled
-            applicationNameForUserAgent="SonicAM/1.3.1"
+            applicationNameForUserAgent="SonicAM/1.3.2"
           />
         )}
       </SafeAreaView>
