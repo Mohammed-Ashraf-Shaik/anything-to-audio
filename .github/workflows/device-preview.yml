@@ -42,8 +42,16 @@ jobs:
           sdkmanager --install "$image" "emulator" "platform-tools" > "$RUNNER_TEMP/sdk.log" || { tail -c 1500 "$RUNNER_TEMP/sdk.log"; exit 1; }
           emulator -version
           emulator -accel-check
-          echo no | avdmanager create avd -f -n sonic -k "$image" --device pixel
-          config="$HOME/.android/avd/sonic.avd/config.ini"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          avd="$ANDROID_AVD_HOME/sonic.avd"
+          echo no | avdmanager create avd -f -n sonic -p "$avd" -k "$image" --device pixel
+          if [[ ! -s "$ANDROID_AVD_HOME/sonic.ini" ]]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n' "$avd" "$API" > "$ANDROID_AVD_HOME/sonic.ini"
+          fi
+          emulator -list-avds | grep -Fx sonic
+          config="$avd/config.ini"
           sed -i -E '/^(hw.lcd.(width|height|density)|hw.keyboard|showDeviceFrame|hw.ramSize|hw.cpu.ncore) *=/d' "$config"
           printf '%s\n' hw.lcd.width=720 hw.lcd.height=1280 hw.lcd.density=320 hw.keyboard=yes showDeviceFrame=no hw.ramSize=2048 hw.cpu.ncore=2 >> "$config"
           adb start-server
@@ -70,7 +78,7 @@ jobs:
           done
           timeout 10 adb shell input keyevent 82
           timeout 10 adb shell wm dismiss-keyguard
-          timeout 10 adb shell dumpsys webviewupdate | head -20
+          timeout 10 adb shell dumpsys webviewupdate | sed -n '1,20p'
       - name: Install APK and launch SonicAM
         timeout-minutes: 2
         run: |
