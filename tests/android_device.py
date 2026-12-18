@@ -108,20 +108,23 @@ def check_player():
         adb("shell", "input", "swipe", "370", "950", "370", "730", "400")
     before, play = find("Play audio")
     assert not any("pause audio" in text.lower() for text in before)
-    tap(play)
-    tap(find("Pause audio")[1])
-    paused, play = find("Play audio")
-    position = elapsed(paused)
+    # The moving timer can keep Android 14's UIAutomator busy for the
+    # entire preview. Press the same toggle twice and inspect the actual
+    # position after pausing. This also detects a reset on the second play.
+    def play_then_pause(button, seconds):
+        tap(button)
+        time.sleep(seconds)
+        tap(button)
+        screen, button = find("Play audio")
+        stopped = elapsed(screen)
+        assert elapsed(find("Play audio")[0]) == stopped, "Timer advanced while paused"
+        return stopped, button
+
+    position, play = play_then_pause(play, 7)
     assert position > 0, "Playback never started"
-    assert elapsed(find("Play audio")[0]) == position, "Playback advanced during pause"
-    tap(play)
-    resumed, pause = find("Pause audio")
-    if elapsed(resumed) <= position:
-        resumed, pause = find("Pause audio")
-    assert elapsed(resumed) > position, "Playback did not resume"
-    tap(pause)
-    find("Play audio")
-    print(f"PASS: live search, pause at {position}s and resume to {elapsed(resumed)}s")
+    resumed, _ = play_then_pause(play, 4)
+    assert resumed > position, "Playback did not resume from the paused position"
+    print(f"PASS: live search, pause at {position}s and resume to {resumed}s")
 
 
 if __name__ == "__main__":
