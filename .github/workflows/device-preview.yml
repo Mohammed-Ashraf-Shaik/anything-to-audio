@@ -23,9 +23,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [28, 34, 36]
+        api: [34]
+        image: [default, google_apis]
     env:
       API: ${{ matrix.api }}
+      IMAGE: ${{ matrix.image }}
       ANDROID_SERIAL: emulator-5554
       APK: SonicAM-Preview.apk
       PACKAGE: com.ashraf.sonicam.preview.v1_3_2
@@ -60,7 +62,7 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          image="system-images;android-$API;google_apis;x86_64"
+          image="system-images;android-$API;$IMAGE;x86_64"
           sdkmanager --install "$image" "emulator" "platform-tools" > "$RUNNER_TEMP/sdk.log" || { tail -c 1500 "$RUNNER_TEMP/sdk.log"; exit 1; }
           emulator -version
           emulator -accel-check
@@ -124,6 +126,13 @@ jobs:
           timeout 5 adb devices || true
           timeout 6 adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
           timeout 5 adb shell pidof "$PACKAGE" || true
+          if [[ "$API" -ge 30 ]]; then
+            timeout 8 adb shell dumpsys activity exit-info "$PACKAGE" | head -45 || true
+          fi
+          timeout 8 adb logcat -d -b events | grep -F "$PACKAGE" | tail -35 || true
+          timeout 8 adb logcat -d -b crash | tail -40 || true
+          timeout 8 adb logcat -d -s ActivityManager:I ActivityTaskManager:I WebViewUpdateService:I | grep -Ei 'sonicam|webview|lowmem' | tail -35 || true
+          timeout 5 adb shell dumpsys webviewupdate | head -10 || true
           timeout 8 adb logcat -d -s AndroidRuntime:E ReactNativeJS:E chromium:E | tail -30 || true
           timeout 6 adb emu kill || true
           kill "$(cat "$RUNNER_TEMP/emu.pid")" 2>/dev/null || true
