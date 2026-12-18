@@ -7,18 +7,18 @@ permissions:
 jobs:
   launch:
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
-        api: [28, 34]
+        api: [28, 34, 36]
     env:
       API: ${{ matrix.api }}
       ANDROID_SERIAL: emulator-5554
       APK: SonicAM-Preview.apk
       PACKAGE: com.ashraf.sonicam.preview.v1_3_2
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with:
           github-token: ${{ github.token }}
           run-id: 50115925881
@@ -29,7 +29,7 @@ jobs:
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$signer" verify --verbose --print-certs "$APK"
       - name: Set up the Android image and hardware acceleration
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           sudo apt-get -qq update
@@ -131,6 +131,73 @@ jobs:
           crash = adb("logcat", "-b", "crash", "-d")
           assert package not in crash, crash[-1500:]
           print("PASS: app launch, File, Mic, Link and resume")
+          PY
+      - name: Verify live song search and playback on Android
+        timeout-minutes: 3
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, time
+          from xml.etree import ElementTree as ET
+          package = os.environ["PACKAGE"]
+          def adb(*args):
+              return subprocess.check_output(["adb", *args], text=True, timeout=15).strip()
+          def visible():
+              result = adb("shell", "uiautomator", "dump", "/sdcard/song.xml")
+              if "dumped" not in result:
+                  print(result)
+                  return {}
+              root = ET.fromstring(adb("exec-out", "cat", "/sdcard/song.xml"))
+              points = {}
+              for el in root.iter("node"):
+                  if el.get("package") != package:
+                      continue
+                  label = el.get("text") or el.get("content-desc")
+                  if not label: continue
+                  x, y, r, b = map(int, re.findall(r"-?\d+", el.get("bounds")))
+                  if x < r and y < b and 0 <= (y+b)//2 <= 1279:
+                      points[label.strip()] = (str((x+r)//2), str((y+b)//2))
+              print("Player screen:", list(points)[:30], flush=True)
+              return points
+          def find(pattern, wait=25):
+              deadline = time.monotonic()+wait
+              while time.monotonic() < deadline:
+                  items = visible()
+                  for label in items:
+                      if re.search(pattern, label, re.I):
+                          return items, items[label]
+              raise AssertionError(f"Missing: {pattern}")
+          def tap(position):
+              adb("shell", "input", "tap", *position)
+          def elapsed(items):
+              for label in items:
+                  match = re.search(r"([0-9]+):([0-9]{2})\s*/", label)
+                  if match: return 60*int(match[1])+int(match[2])
+              raise AssertionError("Missing playback timer")
+          home = visible()
+          if "Snowman" not in home:
+              adb("shell", "input", "swipe", "370", "900", "370", "630", "400")
+          tap(find(r"^Snowman$")[1])
+          find(r"^Sia$|Suggested song|Song preview|Play audio", 55)
+          screen = visible()
+          if not any("Play audio" in s for s in screen):
+              adb("shell", "input", "swipe", "370", "950", "370", "730", "400")
+          before, play = find(r"Play audio", 30)
+          assert any("snowman" in x.lower() for x in screen) and any("sia" in x.lower() for x in screen)
+          assert not any("pause audio" in x.lower() for x in before)
+          tap(play)
+          playing, pause = find(r"Pause audio")
+          tap(pause)
+          paused, play = find(r"Play audio")
+          position = elapsed(paused)
+          assert position > 0 and elapsed(visible()) == position
+          tap(play)
+          resumed, pause = find(r"Pause audio")
+          if elapsed(resumed) <= position: resumed = visible()
+          assert elapsed(resumed) > position
+          tap(pause)
+          find(r"Play audio")
+          assert package not in adb("logcat", "-b", "crash", "-d")
+          print("PASS: live catalog result, play, pause and resume")
           PY
       - name: Collect diagnostics and stop emulator
         if: always()
