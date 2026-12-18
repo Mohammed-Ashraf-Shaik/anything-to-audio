@@ -1,4 +1,4 @@
-name: Verify SonicAM preview on Android
+name: Verify the published SonicAM 1.3.2 preview on Android
 on:
   push:
     branches: [test/sonicam-1.3.2-device]
@@ -14,7 +14,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 jobs:
   launch:
@@ -23,27 +22,26 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [34]
-        image: [default, google_apis]
+        include:
+          - {api: 28, image: google_apis}
+          - {api: 34, image: default}
+          - {api: 36, image: google_apis}
     env:
       API: ${{ matrix.api }}
       IMAGE: ${{ matrix.image }}
       ANDROID_SERIAL: emulator-5554
-      APK: SonicAM-Preview.apk
+      APK: SonicAM-Preview-1.3.2.apk
       PACKAGE: com.ashraf.sonicam.preview.v1_3_2
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: tests
-      - uses: actions/download-artifact@v6
-        with:
-          github-token: ${{ github.token }}
-          run-id: 50115925881
-          name: SonicAM-preview
-      - name: Verify APK digest, signature and contents
+      - name: Download the public APK and verify its digest, signature and contents
         run: |
           set -euo pipefail
+          curl -fLsS --proto '=https' --proto-redir '=https' --max-time 100 --retry 2 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v1.3.2-preview/$APK" -o "$APK"
           echo "0dc4ce2d31718e72a8a63eb845f90a9bff748ac463d498188add0ba94d3a55bb  $APK" | sha256sum --check
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$signer" verify --verbose --print-certs "$APK"
@@ -52,6 +50,12 @@ jobs:
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
             grep -Fx "lib/$abi/libhermes.so" entries.txt
           done
+      - name: Check that the website's stable download still resolves
+        if: matrix.api == 34
+        run: |
+          curl --fail --silent --show-error --head --location --proto '=https' --proto-redir '=https' \
+            --max-time 30 --retry 2 -o /dev/null --write-out 'Stable APK HTTP %{http_code}\n' \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/SonicAM.apk"
       - name: Set up the Android image and hardware acceleration
         timeout-minutes: 6
         run: |
