@@ -2,8 +2,20 @@ name: Verify SonicAM preview on Android
 on:
   push:
     branches: [test/sonicam-1.3.2-device]
+    paths:
+      - .github/workflows/device-preview.yml
+      - tests/android_device.py
+  workflow_dispatch:
+    inputs:
+      live_catalog:
+        description: Exercise the live music service and audio preview
+        default: true
+        type: boolean
+
 permissions:
+  contents: read
   actions: read
+
 jobs:
   launch:
     runs-on: ubuntu-24.04
@@ -18,16 +30,26 @@ jobs:
       APK: SonicAM-Preview.apk
       PACKAGE: com.ashraf.sonicam.preview.v1_3_2
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tests
       - uses: actions/download-artifact@v6
         with:
           github-token: ${{ github.token }}
           run-id: 50115925881
           name: SonicAM-preview
-      - name: Verify draft APK digest and signature
+      - name: Verify APK digest, signature and contents
         run: |
+          set -euo pipefail
           echo "0dc4ce2d31718e72a8a63eb845f90a9bff748ac463d498188add0ba94d3a55bb  $APK" | sha256sum --check
           signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
           "$signer" verify --verbose --print-certs "$APK"
+          unzip -Z1 "$APK" > entries.txt
+          grep -Fx 'assets/index.android.bundle' entries.txt
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            grep -Fx "lib/$abi/libhermes.so" entries.txt
+          done
       - name: Set up the Android image and hardware acceleration
         timeout-minutes: 6
         run: |
@@ -53,7 +75,7 @@ jobs:
           emulator -list-avds | grep -Fx sonic
           config="$avd/config.ini"
           sed -i -E '/^(hw.lcd.(width|height|density)|hw.keyboard|showDeviceFrame|hw.ramSize|hw.cpu.ncore) *=/d' "$config"
-          printf '%s\n' hw.lcd.width=720 hw.lcd.height=1280 hw.lcd.density=320 hw.keyboard=yes showDeviceFrame=no hw.ramSize=2048 hw.cpu.ncore=2 >> "$config"
+          printf '%s\n' hw.lcd.width=720 hw.lcd.height=1280 hw.lcd.density=320 hw.keyboard=yes showDeviceFrame=no hw.ramSize=3584 hw.cpu.ncore=2 >> "$config"
           adb start-server
       - name: Cold boot and wait for Android services
         timeout-minutes: 6
@@ -76,138 +98,32 @@ jobs:
           for key in window_animation_scale transition_animation_scale animator_duration_scale; do
             timeout 10 adb shell settings put global "$key" 0
           done
+          timeout 10 adb shell svc power stayon true
           timeout 10 adb shell input keyevent 82
           timeout 10 adb shell wm dismiss-keyguard
           timeout 10 adb shell dumpsys webviewupdate | sed -n '1,20p'
       - name: Install APK and launch SonicAM
         timeout-minutes: 2
         run: |
-          timeout 60 adb install -r "$APK"
+          timeout 70 adb install -r "$APK"
           adb logcat -c
-          timeout 35 adb shell am start -W -n "$PACKAGE/.MainActivity"
-      - name: Check WebView, navigation, background and resume
+          timeout 35 adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$PACKAGE/.MainActivity"
+      - name: Check the bundled WebView, navigation and resume
         timeout-minutes: 3
-        run: |
-          python3 - <<'PY'
-          import os, re, subprocess, time
-          from xml.etree import ElementTree as ET
-          package = os.environ["PACKAGE"]
-          def adb(*args, timeout=12):
-              return subprocess.check_output(["adb", *args], text=True, timeout=timeout).strip()
-          def wait_for(pattern, seconds=30):
-              deadline = time.monotonic() + seconds
-              labels = []
-              while time.monotonic() < deadline:
-                  try:
-                      adb("shell", "uiautomator", "dump", "/sdcard/window.xml")
-                      root = ET.fromstring(adb("exec-out", "cat", "/sdcard/window.xml"))
-                      labels = [(el.get("text") or el.get("content-desc") or "", el.get("bounds"))
-                                for el in root.iter("node") if el.get("package") == package]
-                      print("Visible:", [label for label, _ in labels if label][:35], flush=True)
-                      for label, bounds in labels:
-                          if re.search(pattern, label, re.I):
-                              x, y, right, bottom = map(int, re.findall(r"-?\d+", bounds))
-                              if right > x and bottom > y:
-                                  return str((x+right)//2), str((y+bottom)//2)
-                  except (ET.ParseError, subprocess.SubprocessError) as exc:
-                      print(exc, flush=True)
-                  time.sleep(1)
-              raise AssertionError(f"Missing {pattern}: {labels[:40]}")
-          def tap(pattern):
-              adb("shell", "input", "tap", *wait_for(pattern))
-          link = r"Identify song|Link, song or artist|Explore sources"
-          wait_for(link, 45)
-          pid = adb("shell", "pidof", package)
-          tap(r"^(Upload )?File\b")
-          wait_for(r"Browse files|Choose a video or audio file")
-          tap(r"^(Live Ambient )?Mic\b")
-          wait_for(r"Tap the microphone|Start Ambient Listening")
-          tap(r"^(Web )?Link\b")
-          wait_for(link)
-          adb("shell", "input", "keyevent", "KEYCODE_HOME")
-          adb("shell", "am", "start", "-W", "-n", package + "/.MainActivity")
-          wait_for(link)
-          assert pid and adb("shell", "pidof", package) == pid
-          crash = adb("logcat", "-b", "crash", "-d")
-          assert package not in crash, crash[-1500:]
-          print("PASS: app launch, File, Mic, Link and resume")
-          PY
-      - name: Verify live song search and playback on Android
+        run: python3 tests/android_device.py
+      - name: Test catalog lookup and play, pause and resume
+        if: github.event_name == 'push' || inputs.live_catalog
         timeout-minutes: 3
-        run: |
-          python3 - <<'PY'
-          import os, re, subprocess, time
-          from xml.etree import ElementTree as ET
-          package = os.environ["PACKAGE"]
-          def adb(*args):
-              return subprocess.check_output(["adb", *args], text=True, timeout=15).strip()
-          def visible():
-              result = adb("shell", "uiautomator", "dump", "/sdcard/song.xml")
-              if "dumped" not in result:
-                  print(result)
-                  return {}
-              root = ET.fromstring(adb("exec-out", "cat", "/sdcard/song.xml"))
-              points = {}
-              for el in root.iter("node"):
-                  if el.get("package") != package:
-                      continue
-                  label = el.get("text") or el.get("content-desc")
-                  if not label: continue
-                  x, y, r, b = map(int, re.findall(r"-?\d+", el.get("bounds")))
-                  if x < r and y < b and 0 <= (y+b)//2 <= 1279:
-                      points[label.strip()] = (str((x+r)//2), str((y+b)//2))
-              print("Player screen:", list(points)[:30], flush=True)
-              return points
-          def find(pattern, wait=25):
-              deadline = time.monotonic()+wait
-              while time.monotonic() < deadline:
-                  items = visible()
-                  for label in items:
-                      if re.search(pattern, label, re.I):
-                          return items, items[label]
-              raise AssertionError(f"Missing: {pattern}")
-          def tap(position):
-              adb("shell", "input", "tap", *position)
-          def elapsed(items):
-              for label in items:
-                  match = re.search(r"([0-9]+):([0-9]{2})\s*/", label)
-                  if match: return 60*int(match[1])+int(match[2])
-              raise AssertionError("Missing playback timer")
-          home = visible()
-          if "Snowman" not in home:
-              adb("shell", "input", "swipe", "370", "900", "370", "630", "400")
-          tap(find(r"^Snowman$")[1])
-          find(r"^Sia$|Suggested song|Song preview|Play audio", 55)
-          screen = visible()
-          if not any("Play audio" in s for s in screen):
-              adb("shell", "input", "swipe", "370", "950", "370", "730", "400")
-          before, play = find(r"Play audio", 30)
-          assert any("snowman" in x.lower() for x in screen) and any("sia" in x.lower() for x in screen)
-          assert not any("pause audio" in x.lower() for x in before)
-          tap(play)
-          playing, pause = find(r"Pause audio")
-          tap(pause)
-          paused, play = find(r"Play audio")
-          position = elapsed(paused)
-          assert position > 0 and elapsed(visible()) == position
-          tap(play)
-          resumed, pause = find(r"Pause audio")
-          if elapsed(resumed) <= position: resumed = visible()
-          assert elapsed(resumed) > position
-          tap(pause)
-          find(r"Play audio")
-          assert package not in adb("logcat", "-b", "crash", "-d")
-          print("PASS: live catalog result, play, pause and resume")
-          PY
+        run: python3 tests/android_device.py --player
       - name: Collect diagnostics and stop emulator
         if: always()
         timeout-minutes: 1
         run: |
-          tail -50 "$RUNNER_TEMP/emulator.log" || true
           [[ -s "$RUNNER_TEMP/emu.pid" ]] || exit 0
+          tail -50 "$RUNNER_TEMP/emulator.log" || true
           timeout 5 adb devices || true
-          timeout 8 adb logcat -d -s AndroidRuntime:E ReactNativeJS:E chromium:E ActivityManager:W | tail -50 || true
+          timeout 6 adb shell dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' || true
+          timeout 5 adb shell pidof "$PACKAGE" || true
+          timeout 8 adb logcat -d -s AndroidRuntime:E ReactNativeJS:E chromium:E | tail -30 || true
           timeout 6 adb emu kill || true
-          if [[ -s "$RUNNER_TEMP/emu.pid" ]]; then
-            kill "$(cat "$RUNNER_TEMP/emu.pid")" 2>/dev/null || true
-          fi
+          kill "$(cat "$RUNNER_TEMP/emu.pid")" 2>/dev/null || true
